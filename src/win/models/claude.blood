@@ -1,0 +1,37 @@
+/// How to talk to Claude Code: one JSON object on each line, both ways.
+namespace blood_rain.win
+
+const CLAUDE_FORGET: str = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"/clear\"}}\n"
+const CLAUDE_STOP: str = "{\"type\":\"control_request\",\"request_id\":\"stop\",\"request\":{\"subtype\":\"interrupt\"}}\n"
+
+/// Without tools, settings and servers of its own, so it is only a model.
+fn claude_command(m: Model, rules: str) -> std.sys.Command {
+    let cmd = std.sys.command("claude")
+    for a in ["-p", "--model", if m.name.is_empty() { "sonnet" } else { m.name.clone() }, "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--tools", "", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--system-prompt", rules.clone()] { std.sys.arg(mut cmd, a) }
+    if !m.effort.is_empty() { std.sys.arg(mut cmd, "--effort"); std.sys.arg(mut cmd, m.effort) }
+    cmd
+}
+
+fn claude_question(words: str, pictures: Vec<Vec<u8>>) -> str {
+    let out = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(words)}}"
+    for i in 0..pictures.len() {
+        if i == 1 { out.push(",{\"type\":\"text\",\"text\":${std.json.encode(DESK_HELP)}}") }
+        out.push(",{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/jpeg\",\"data\":\"")
+        std.enc.push_base64(mut out, pictures[i], pictures[i].len(), .Standard)
+        out.push("\"}}")
+    }
+    out.push("]}}\n")
+    out
+}
+
+fn claude_told(v: std.json.Value) -> Told {
+    let kind = text_of(v, "type")
+    if kind == "result" {
+        let bad = if v.get_view("is_error") is .Some(b) { b.as_bool() ?? false } else { false }
+        return .Done { trouble: if bad { text_of(v, "result") } else { "" } }
+    }
+    if kind != "stream_event" { return .Nothing }
+    let .Some(event) = v.get_view("event") else { return .Nothing }
+    let .Some(delta) = event.get_view("delta") else { return .Nothing }
+    if text_of(delta, "type") == "text_delta" { .Text { piece: text_of(delta, "text") } } else { .Nothing }
+}

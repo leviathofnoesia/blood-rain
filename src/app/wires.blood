@@ -40,9 +40,11 @@ fn run(move desk: Desk, m: Models, once: str, parts: std.sync.Channel<blood_rain
         let said = w.said
         let watching = fork { blood_rain.win.watch(asks, shots, searches, points, finds, home) }
         let reading = fork { blood_rain.win.read(shots, seen, home) }
-        let first = fork { blood_rain.win.think(m.thinker, m.fast, jobs, heard, flags.wanted, home) }
-        let second = fork { blood_rain.win.think(m.thinker, m.fast, jobs, heard, flags.wanted, home) }
-        let third = fork { blood_rain.win.think(m.thinker, m.fast, jobs, heard, flags.wanted, home) }
+        // A guest lets go of an old question in a few milliseconds, so there one is enough.
+        let guest = m.thinker.guest()
+        let first = fork { if guest is .Some(maker) { blood_rain.win.think_with_guest(m.thinker, maker, m.fast, jobs, heard, flags.wanted, home) } else { blood_rain.win.think(m.thinker, m.fast, jobs, heard, flags.wanted, home) } }
+        let second = fork { if guest.is_none() { blood_rain.win.think(m.thinker, m.fast, jobs, heard, flags.wanted, home) } }
+        let third = fork { if guest.is_none() { blood_rain.win.think(m.thinker, m.fast, jobs, heard, flags.wanted, home) } }
         let pointing = fork { blood_rain.win.point(m.fast, searches, points, heard, home) }
         let judging = fork { blood_rain.win.judge(m.fast, questions, heard, home) }
         // A server that listens along needs all sound in order. Else guesses go their own way, so none delays an end.

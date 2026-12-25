@@ -23,6 +23,7 @@ pub shareable extern service Ui {
     fn dpi(h: u64) -> u32 = "GetDpiForWindow";
     fn tell(h: u64, @ptr text: [u16], @ptr title: [u16], how: u32) -> i32 = "MessageBoxW";
     fn sharing_terminal(@ptr mut pids: [u32], n: u32) -> u32 = "GetConsoleProcessList";
+    fn browse(h: u64, @ptr how: [u16], @ptr what: [u16], words: u64, folder: u64, show: i32) -> u64 = "ShellExecuteW";
     fn leave_terminal() -> i32 = "FreeConsole";
 }
 

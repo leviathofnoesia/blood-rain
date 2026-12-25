@@ -5,19 +5,8 @@ namespace blood_rain.win
 /// `question` is for the fast model, which goes first. `first` if the person just said something, and is waiting.
 pub struct Job { request: u64, question: blood_rain.Question, story: str, picture: blood_rain.Picture, desk: Vec<u8>, view: blood_rain.View, counts: bool, first: bool }
 
-priv const COUNT_HELP: str = "Models miscount. Use count on one of the things. Only if the number itself is written on the screen, say it again."
-
 /// `Warm` connects ahead of time, because a person who starts to write or speak will ask soon.
 pub enum Call { Warm, Think { job: Job } }
-
-/// `counts` if the person wants a number and the model has not been told yet to let the computer count.
-priv fn read_call(job: Job, name: str, args: str) -> blood_rain.Written {
-    if job.counts && name == "say" { return .Bad { why: COUNT_HELP } }
-    blood_rain.read_tool(name, args, job.view, job.picture)
-}
-
-/// True if this answer needs the computer to count.
-pub fn needs_count(words: str, story: blood_rain.Story) -> bool { std.text.lower(words).contains("how many") && !story.told(COUNT_HELP) }
 
 /// `trouble` says in plain words why the model could not answer. Empty when all is well.
 pub struct Heard { event: blood_rain.Event, trouble: str }
@@ -69,7 +58,7 @@ pub fn think(m: Model, fast: Model, jobs: std.sync.Channel<Call>, heard: std.syn
 }
 
 /// Asks the fast model. True if it picked a click, so the brain is not needed for this screen.
-priv fn glance(fast: Fast, job: Job, heard: std.sync.Channel<Heard>, home: u32) -> bool needs { Win32, Sockets, Http } {
+fn glance(fast: Fast, job: Job, heard: std.sync.Channel<Heard>, home: u32) -> bool needs { Win32, Sockets, Http } {
     let (answers, trouble, reached) = fast.about_words(job.question.state, job.question.asks)
     let .Some(a) = answers else {
         // Slow or out of reach. The brain can do the work alone.
@@ -85,7 +74,7 @@ priv fn glance(fast: Fast, job: Job, heard: std.sync.Channel<Heard>, home: u32) 
     true
 }
 
-priv fn broke(request: u64, why: str) -> Heard { Heard { event: .Broke { request }, trouble: why.clone() } }
+fn broke(request: u64, why: str) -> Heard { Heard { event: .Broke { request }, trouble: why.clone() } }
 
 /// A busy server gets this many tries, this far apart. The controller gives up on its own if that takes too long.
 priv const MAX_TRIES: u64 = 6
@@ -117,11 +106,7 @@ priv fn answer(call: u64, status: u32, job: Job, heard: std.sync.Channel<Heard>,
     let request = job.request
     defer drop_call(call)
     let raw = std.bytes.Bytes.new()
-    let names: Vec<str> = Vec.new()
-    let args: Vec<str> = Vec.new()
-    let sent: Vec<bool> = Vec.new()
-    let count: u64 = 0
-    let next: u64 = 0
+    let reply = Reply.new()
     loop {
         let .Some(piece) = next_piece(call) else { return broke(request, "The connection to the model broke.") }
         if wanted.load(.Acquire) != request { return broke(request, "") }
@@ -139,49 +124,15 @@ priv fn answer(call: u64, status: u32, job: Job, heard: std.sync.Channel<Heard>,
             if data == "[DONE]" { last = true; break }
             let v = std.json.Value.parse(data) catch { std.json.Bad { .. } => continue }
             if v.get_view("error") is .Some(_) { return broke(request, "The model stopped. ${complaint(data)}") }
-            gather(v, mut names, mut args, mut sent)
+            reply.gather(v)
         }
-        // Each call runs in order as soon as its arguments are complete, before the reply ends.
-        while next < names.len() && !sent[next] && names[next].len() > 0 {
-            if !complete(args[next]) { break }
-            sent[next] = true
-            let w = read_call(job, names[next], args[next])
-            match move w {
-                .Rest => return Heard { event: .PlanEnd { request, rest: true }, trouble: "" }
-                .Bad { why } => return Heard { event: .Garbled { request, call: "${names[next]} ${args[next]}. $why" }, trouble: "" }
-                .Do { op, at, careful } => {
-                    count += 1
-                    let _ = heard.send(Heard { event: .Planned { request, line: blood_rain.Line { n: request * 1000 + count, op: move op, at: move at, careful } }, trouble: "" })
-                    let _ = Win32.post(home, SAW, 0, 0)
-                }
-            }
-            next += 1
-        }
-        if last {
-            while next < names.len() {
-                if !sent[next] && (names[next].len() > 0 || args[next].len() > 0) {
-                    sent[next] = true
-                    let w = read_call(job, names[next], args[next])
-                    match move w {
-                        .Rest => return Heard { event: .PlanEnd { request, rest: true }, trouble: "" }
-                        .Bad { why } => return Heard { event: .Garbled { request, call: "${names[next]} ${args[next]}. $why" }, trouble: "" }
-                        .Do { op, at, careful } => {
-                            count += 1
-                            let _ = heard.send(Heard { event: .Planned { request, line: blood_rain.Line { n: request * 1000 + count, op: move op, at: move at, careful } }, trouble: "" })
-                            let _ = Win32.post(home, SAW, 0, 0)
-                        }
-                    }
-                }
-                next += 1
-            }
-            return Heard { event: .PlanEnd { request, rest: false }, trouble: "" }
-        }
+        if reply.hand_over(job, heard, home, last) is .Some(end) { return end }
     }
 }
 
 fn drop_call(call: u64) needs { Http } { let _ = Http.shut(call) }
 
-priv fn whole_lines(mut raw: std.bytes.Bytes) -> str {
+fn whole_lines(mut raw: std.bytes.Bytes) -> str {
     let end: u64 = 0
     let all = raw.view_of()
     for i in 0..all.len { if all[i] == 10 { end = i + 1 } }
@@ -192,44 +143,6 @@ priv fn whole_lines(mut raw: std.bytes.Bytes) -> str {
     text
 }
 
-/// Adds the streamed tool-call pieces in one SSE message to slots by call index.
-/// Hidden thinking and plain text arrive in other fields and are ignored.
-priv fn gather(v: std.json.Value, mut names: Vec<str>, mut args: Vec<str>, mut sent: Vec<bool>) {
-    let .Some(choices) = v.get_view("choices") else { return }
-    let .Some(first) = choices.at_view(0) else { return }
-    let .Some(delta) = first.get_view("delta") else { return }
-    let .Some(calls) = delta.get_view("tool_calls") else { return }
-    for i in 0..calls.len() {
-        let .Some(call) = calls.at_view(i) else { continue }
-        let raw = if call.get_view("index") is .Some(x) { x.as_i64() ?? 0 } else { i.to_i64() }
-        if raw < 0 || raw >= 128 { continue }
-        let idx = raw.to_u64()
-        while names.len() <= idx {
-            names.push("")
-            args.push("")
-            sent.push(false)
-        }
-        if sent[idx] { continue }
-        let .Some(function) = call.get_view("function") else { continue }
-        if function.get_view("name") is .Some(n) {
-            if n.as_str() is .Some(piece) { names[idx] = "${names[idx]}$piece" }
-        }
-        if function.get_view("arguments") is .Some(a) {
-            if a.as_str() is .Some(piece) { args[idx] = "${args[idx]}$piece" }
-        }
-    }
-}
-
-/// True once the streamed arguments form a complete JSON object.
-priv fn complete(text: str) -> bool {
-    let t = std.text.trim(text)
-    if t.len() < 2 { return false }
-    if !t.starts_with("{") || !t.ends_with("}") { return false }
-    let parsed = std.json.Value.parse(t) catch { std.json.Bad { .. } => return false }
-    let _ = parsed
-    true
-}
-
 /// Checks that the model server takes our action tools and answers with a tool call.
 /// Returns "" when it does, or what is wrong.
 pub fn check_tools(m: Model) -> str needs { Http } {
@@ -237,6 +150,7 @@ pub fn check_tools(m: Model) -> str needs { Http } {
     let got = wire.ask(m, "application/json", std.bytes.of_str(probe_body(m)))
     wire.close()
     let (status, text) = match move got { .Ok(x) => move x, .Err(e) => return "The model server $e." }
+    if status == 401 { return "The key was not accepted. Copy it once more, all of it." }
     if status != 200 { return "The model server refused the action tools ($status). ${complaint(text)}" }
     let v = std.json.Value.parse(text) catch { std.json.Bad { .. } => return "The model server sent an answer I do not understand during the tool check." }
     if got_tool_call(v) { return "" }
@@ -263,6 +177,8 @@ fn complaint(text: str) -> str {
     if words.len() > 300 { std.text.from_utf8_lossy(std.bytes.of_str(words)[0..300]) } else { words }
 }
 
+const DESK_HELP: str = "The whole desktop, for orientation only. Points always mean the first picture."
+
 priv fn body_of(m: Model, job: Job) -> str needs { std.tasks.Tasks, std.Unsafe } {
     let shot: Vec<u8> = if m.pictures { photo(job.picture, LONG_EDGE).0 } else { Vec.new() }
     let out = "{\"model\":${std.json.encode(m.name)},\"stream\":true,"
@@ -275,7 +191,7 @@ priv fn body_of(m: Model, job: Job) -> str needs { std.tasks.Tasks, std.Unsafe }
         std.enc.push_base64(mut out, shot, shot.len(), .Standard)
         out.push("\"}}")
         if !job.desk.is_empty() {
-            out.push(",{\"type\":\"text\",\"text\":\"The whole desktop, for orientation only. Points always mean the first picture.\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/jpeg;base64,")
+            out.push(",{\"type\":\"text\",\"text\":${std.json.encode(DESK_HELP)}},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/jpeg;base64,")
             std.enc.push_base64(mut out, job.desk, job.desk.len(), .Standard)
             out.push("\"}}")
         }

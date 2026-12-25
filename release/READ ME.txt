@@ -1,0 +1,20 @@
+Blood Rain 0.3.0
+
+An app that uses your computer for you. You say or type what you want.
+
+1. Start blood-rain.exe.
+
+2. Choose who thinks for you: Claude Code, ChatGPT, or an API key.
+   Claude needs Claude Code on this PC, and ChatGPT needs Codex. If one is
+   missing, its page opens.
+
+3. Press Ctrl+Shift+Space and say what you want.
+   Esc twice stops everything. Ctrl+Q in the box quits.
+
+With an NVIDIA RTX 30 card or newer, the first start also downloads a model of
+about 4 GB for much faster clicks. You can start without it. You never have to
+start saccade.exe yourself.
+
+While a session is on, pictures of your screen go to the one you chose.
+
+Help, all settings and the source: https://github.com/leviathofnoesia/blood-rain

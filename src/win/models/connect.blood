@@ -1,0 +1,63 @@
+/// Makes sure that a guest can work: it is installed, logged in, and writes our tool calls. What is missing opens in the browser.
+namespace blood_rain.win
+
+/// Gives what is wrong, or "".
+pub fn check_guest(m: Model, maker: Maker, pages: std.sync.Channel<Page>) -> str needs { std.sys.Env, std.sys.Process, Ui } {
+    let trouble = try_guest(m, maker, pages)
+    if maker == .Codex || !trouble.contains("/login") { return trouble }
+    ask_to_sign_in(pages, "Claude")
+    sign_in_claude()
+    try_guest(m, maker, pages)
+}
+
+priv fn ask_to_sign_in(pages: std.sync.Channel<Page>, name: str) { let _ = pages.send(.Wait { what: "Sign in with $name in your browser. This window goes on by itself.", part: -1.0, can_skip: false }) }
+
+priv fn browse(url: str) needs { Ui } { if url.starts_with("https://") { let _ = Ui.browse(0, std.sys.utf8_to_utf16_nul("open"), std.sys.utf8_to_utf16_nul(url), 0, 0, 1) } }
+
+/// Claude Code opens the browser itself, and ends when the person is done there. If it did not work, the next question says so.
+priv fn sign_in_claude() needs { std.sys.Env, std.sys.Process } {
+    let cmd = std.sys.command("claude")
+    for a in ["auth", "login"] { std.sys.arg(mut cmd, a) }
+    let child = run_theirs(move cmd) catch { std.sys.IoError { .. } => return }
+    let said = std.bytes.Bytes.new()
+    loop {
+        let n = child.read_stdout_within(mut said, LOOK_NS) catch { std.sys.IoError { kind, .. } => if kind == .TimedOut { continue } else { break } }
+        if n == 0 { break }
+    }
+    std.sys.IoChild.abort(move child)
+}
+
+/// Codex tells us the page, and says when the person is done there. Gives what went wrong, or "".
+priv fn sign_in_codex(mut g: Guest, pages: std.sync.Channel<Page>) -> str needs { Ui } {
+    g.say(CODEX_ACCOUNT)
+    loop {
+        for t in g.hear() {
+            match t {
+                .Account { is_in } => { if is_in { return "" }; g.say(CODEX_SIGN_IN) }
+                .Page { url } => { ask_to_sign_in(pages, "ChatGPT"); browse(url) }
+                .SignedIn { trouble } => return if trouble.is_empty() { "" } else { "The sign-in did not work: $trouble" }
+                .Gone => return g.gone()
+                _ => {}
+            }
+        }
+    }
+}
+
+priv fn try_guest(m: Model, maker: Maker, pages: std.sync.Channel<Page>) -> str needs { std.sys.Env, std.sys.Process, Ui } {
+    let page = if maker == .Claude { "https://claude.com/product/claude-code" } else { "https://openai.com/codex" }
+    let g = Guest.open(m, maker) catch { std.sys.IoError { .. } => { browse(page); return "${maker.name()} is not on this PC yet. Install it from the page that just opened, and then choose it again." } }
+    defer g.close()
+    if maker == .Codex { let bad = sign_in_codex(mut g, pages); if !bad.is_empty() { return bad } }
+    g.ask("Call the rest tool now.", [])
+    let text = ""
+    loop {
+        for t in g.hear() {
+            match t {
+                .Text { piece } => text.push(piece)
+                .Gone => return g.gone()
+                .Done { trouble } => return if !trouble.is_empty() { "${maker.name()} says: $trouble" } else if text.contains("\"rest\"") { "" } else { "The model of ${maker.name()} did not call a tool when it was asked to." }
+                _ => {}
+            }
+        }
+    }
+}

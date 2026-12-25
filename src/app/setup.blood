@@ -1,0 +1,78 @@
+/// Gets everything ready before a session: the thinker, and the fast model if this PC can run it.
+/// Settings come from the environment, or else from what was chosen in the window at the start.
+namespace blood_rain.app
+
+/// The folder of our settings. The key in it is plain text, as in the environment.
+priv fn home() -> str needs { std.sys.Env } { "${std.sys.Env.var("LOCALAPPDATA") ?? "."}/Blood Rain" }
+
+/// What was chosen in the window: lines such as `URL=claude`.
+priv fn saved(name: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let text = std.sys.Fs.read_text("${home()}/settings.txt") catch { std.sys.IoError { .. } => return "", std.Malformed { .. } => return "" }
+    for line in text.split("\n") { if line.starts_with("$name=") { return std.text.trim(line[name.len() + 1..line.len()]) } }
+    ""
+}
+
+fn save(url: str, model: str, key: str) needs { std.sys.Env, std.sys.Fs } {
+    let _ = try std.sys.Fs.make_dir_all(home())
+    let _ = try std.sys.Fs.write("${home()}/settings.txt", std.slice.to_vec(std.bytes.of_str("URL=$url\nMODEL=$model\nKEY=$key\n")))
+}
+
+fn env(name: str) -> str needs { std.sys.Env } { std.sys.Env.var("BLOOD_RAIN_$name") ?? "" }
+
+/// The three settings of the thinker belong together, so they never come from two places.
+fn thinker_setting(name: str) -> str needs { std.sys.Env, std.sys.Fs } { if env("URL").is_empty() { saved(name) } else { env(name) } }
+
+/// Waits for the thinker and the fast model. `pages` get what to show. Without a `window` a trouble is the end.
+/// `.None` if there is nothing to start, and then the last page says why.
+fn get_ready(pages: std.sync.Channel<blood_rain.win.Page>, answers: std.sync.Channel<blood_rain.win.Choice>, window: bool) -> Option<Models> needs { std.sys.Fs, blood_rain.win.Programs, blood_rain.win.Ui, Senses, blood_rain.win.Win32 } {
+    let models = Models.from_settings()
+    let why = ""
+    loop {
+        if models.thinker.url.is_empty() || !why.is_empty() {
+            let _ = pages.send(.Choose { why: why.clone() })
+            if !window { return .None }
+            match answers.recv() catch { std.sync.ChannelClosed { .. } => return .None } {
+                .Use { url, model, key } => save(url, model, key)
+                _ => return .None
+            }
+            models = Models.from_settings()
+        }
+        let _ = pages.send(.Wait { what: "Connecting to your thinker", part: -1.0, can_skip: false })
+        why = models.problem(pages)
+        if why.is_empty() { break }
+    }
+    let note = models.open_eyes(pages, answers, window)
+    let _ = pages.send(.Ready { note, own: env("URL").is_empty() })
+    .Some(models)
+}
+
+/// Starts Saccade if it is wanted, which it is if nothing else is set and the graphics card can run it. Without it all still works, only slower.
+/// Gives what the person should know, or "".
+priv fn Models.open_eyes(mut m: Models, pages: std.sync.Channel<blood_rain.win.Page>, answers: std.sync.Channel<blood_rain.win.Choice>, window: bool) -> str needs { std.sys.Fs, blood_rain.win.Programs, Senses, blood_rain.win.Win32 } {
+    let wanted = env("QUICK_URL")
+    if !wanted.is_empty() && wanted != "saccade" { return "" }
+    if wanted.is_empty() && !blood_rain.win.can_see() { return "This PC has no graphics card for the fast model, so clicks take longer. It needs an NVIDIA RTX 30 or newer with 4 GB." }
+    let fast = blood_rain.win.Model.at(blood_rain.win.SACCADE, "", "d1")
+    fast.route = "/systemone"
+    let tell: std.sync.Channel<blood_rain.win.Doing> = std.sync.Channel.unbounded()
+    let skip = std.sync.Atomic.new(0u64)
+    let model_home = std.sys.Env.var("SACCADE_HOME") ?? "${std.sys.Env.var("LOCALAPPDATA") ?? "."}/saccade"
+    let done = std.sync.Atomic.new(0u64)
+    let trouble = ""
+    scope {
+        let work = fork {
+            let bad = blood_rain.win.start_saccade(fast, model_home, tell, skip)
+            done.store(1, .Release)
+            bad
+        }
+        while done.load(.Acquire) == 0 {
+            while tell.try_recv() is .Ok(d) { let _ = pages.send(.Wait { what: d.what, part: d.part, can_skip: window }) }
+            if answers.try_recv() is .Ok(x) { if x is .Skip || x is .Quit { skip.store(1, .Release) } }
+            blood_rain.win.Win32.sleep(50)
+        }
+        trouble = std.tasks.Task.join_ok(move work)
+    }
+    std.sync.Channel.release(move tell)
+    if trouble.is_empty() { m.fast = move fast; m.thinker.helped = true; return "" }
+    if trouble == blood_rain.win.STOPPED { "Clicks take longer without the fast model. The next start goes on with the download." } else { trouble }
+}
