@@ -20,6 +20,7 @@ jobs:
           Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD/tools/install/install.ps1" -OutFile "$env:RUNNER_TEMP/install.ps1"
           & "$env:RUNNER_TEMP/install.ps1" -Version $env:BLOOD -ExpectedSha256 $env:BLOOD_SHA256 -NoPathUpdate
           "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
+      - run: npm install -g bun@1.4.5
       - run: npm ci
       - run: blood pkg fetch
       - run: blood check

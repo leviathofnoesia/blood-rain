@@ -10,7 +10,7 @@ For a security problem, read [SECURITY.md](SECURITY.md).
 
 ## Build it
 
-You need Windows, [Blood](https://github.com/anomalyco/blood/releases) 0.0.23 or newer, and [Node](https://nodejs.org) for the tests.
+You need Windows, [Blood](https://github.com/anomalyco/blood/releases) 0.0.23 or newer, and for the tests [Node](https://nodejs.org) and [Bun](https://bun.com).
 
 ```powershell
 npm ci
