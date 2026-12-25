@@ -19,7 +19,7 @@ The download has two programs, and they are easy to mix up:
 
 | | Blood Rain | Saccade |
 | --- | --- | --- |
-| What is it? | The app that you talk to | [An engine](https://github.com/leviathofnoesia/saccade) that runs one small AI model on your graphics card |
+| What is it? | The app that you talk to | An engine that runs one small AI model on your graphics card |
 | What does it do? | Listens, plans, clicks, types, draws, and asks before anything risky | Gets one picture and one question, such as "where is the red button?", and answers in about 33 ms |
 | Does it click? | Yes | No. It only answers |
 | Do you need it? | Yes | No. It is for people with an NVIDIA card. Others can use a fast model on the internet, or none |
@@ -185,4 +185,4 @@ All settings are environment variables. Start Blood Rain again after you change 
 
 Reports from other PCs, other models and other apps help most. [CONTRIBUTING.md](CONTRIBUTING.md) says how to build it, test it and send a change, and [AGENTS.md](AGENTS.md) how it works inside. Every change is reviewed and merged by the owner.
 
-Blood Rain and [Saccade](https://github.com/leviathofnoesia/saccade) are open source under the [MIT license](LICENSE). The font of the film is Geist, under the [Open Font License](film/fonts/OFL.txt). It is not made by OpenAI and has no connection to it. Created in [T3 Code](https://t3.codes).
+Blood Rain is open source under the [MIT license](LICENSE). Saccade is a program of its own that comes with the download; its source is not public. The font of the film is Geist, under the [Open Font License](film/fonts/OFL.txt). It is not made by OpenAI and has no connection to it. Created in [T3 Code](https://t3.codes).

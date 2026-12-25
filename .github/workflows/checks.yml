@@ -21,6 +21,7 @@ jobs:
           & "$env:RUNNER_TEMP/install.ps1" -Version $env:BLOOD -ExpectedSha256 $env:BLOOD_SHA256 -NoPathUpdate
           "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
       - run: npm ci
+      - run: blood pkg fetch
       - run: blood check
       - run: npm run build:app
       - run: npm run build:sim
