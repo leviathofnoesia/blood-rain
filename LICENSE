@@ -1,9 +1,9 @@
-Blood Rain
+Blood Rain and Saccade
 Copyright (c) 2026 Leviath. All rights reserved.
 
-You may use Blood Rain for free, at home and at work, and you may share
-unchanged copies of it for free together with this text. You may not sell it
-or share changed copies.
+You may use them for free, at home and at work, and you may share unchanged
+copies of them for free together with this text. You may not sell them or
+share changed copies.
 
 You may copy and change the texts and pictures in this repository to report
 problems and to suggest changes to them.
@@ -16,5 +16,9 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-The program contains parts of Blood (MIT) and of the projects that Blood uses.
+The model d1-2B, which Saccade downloads, is by LiquidAI and has a licence of
+its own.
+
+The programs contain parts of Blood (MIT), of the projects that Blood uses, and
+of Tusk (MIT).
 Their texts are in the folder "licenses" of each download.

@@ -1,6 +1,6 @@
 # Measured
 
-On one Windows 11 PC (Ryzen 5 5600X with 6 cores, 16 GB, RTX 3070 with 8 GB), on test pages made for this, with `gpt-6-luna` as the model and `gpt-realtime-whisper` for speech. The fast model was `jev-1.16.0`, or d1-2B on the PC itself in Saccade, our own engine. **Saccade is not out yet**, so today you can only repeat the numbers with Jev. The two never work together.
+On one Windows 11 PC (Ryzen 5 5600X with 6 cores, 16 GB, RTX 3070 with 8 GB), on test pages made for this, with `gpt-6-luna` as the model and `gpt-realtime-whisper` for speech. The fast model was `jev-1.16.0`, or d1-2B on the PC itself in Saccade, our own engine. It is in the download. The two never work together.
 
 ## The grid test
 
@@ -22,6 +22,8 @@ Most of that comes from Saccade. The same model in llama.cpp, on the same pictur
 | --- | --- | --- |
 | First look, 500,000 dots | 105 ms | 35 ms |
 | A small look, 200,000 dots | 55 ms | 18 ms |
+
+Until the first look, Saccade has to load its model. That took 8 to 18 seconds; the first of three starts was the slowest.
 
 Once a thing was found, the next looks for it use 300,000 dots and take 21 ms, because with 200,000 the model was sure and wrong too often. A look that is not sure falls back to a full one.
 

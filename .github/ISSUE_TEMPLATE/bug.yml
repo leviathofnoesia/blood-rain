@@ -18,7 +18,7 @@ body:
     validations: { required: true }
   - type: input
     id: model
-    attributes: { label: "Models: the thinker and the fast one", placeholder: "gpt-6-luna, and jev-1.16.0" }
+    attributes: { label: "Models: the thinker and the fast one", placeholder: "gpt-6-luna, and Saccade or jev-1.16.0" }
     validations: { required: true }
   - type: input
     id: pc
