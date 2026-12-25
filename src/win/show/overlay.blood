@@ -136,9 +136,10 @@ pub fn Overlay.step_aside(mut o: Overlay) needs { Win32, Gdi, Ui } {
     let _ = Win32.process_of(o.panel, mut us)
     let _ = Win32.process_of(front, mut them)
     if us != them { return }
-    let behind = others(front)
+    // One that is minimized is not what the person sees behind it.
+    let behind = [w.id for w in others(front) if Win32.look_of(w.id, -16) & 0x20000000 == 0]
     let _ = Ui.show(front, 0)
-    if !behind.is_empty() { o.back = behind[0].id; let _ = Ui.front(o.back) }
+    if !behind.is_empty() { o.back = behind[0]; let _ = Ui.front(o.back) }
 }
 
 pub fn Overlay.start_typing(mut o: Overlay) needs { Win32, Ui } {

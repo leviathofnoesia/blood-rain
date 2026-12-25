@@ -57,8 +57,9 @@ priv fn try_guest(m: Model, maker: Maker, pages: std.sync.Channel<Page>) -> str 
     let bad = g.ask("Call the rest tool now.", [])
     if !bad.is_empty() { return bad }
     let (reply, text) = (Reply.new(), "")
+    g.quiet = 0
     loop {
-        for t in g.hear() {
+        for t in g.hear_soon() {
             match t {
                 .Text { piece } => text.push(piece)
                 .Gone => return g.gone()

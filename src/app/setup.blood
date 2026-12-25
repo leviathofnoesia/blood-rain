@@ -42,7 +42,7 @@ fn get_ready(pages: std.sync.Channel<blood_rain.win.Page>, answers: std.sync.Cha
         let _ = pages.send(.Wait { what: "Connecting to your thinker", part: -1.0, can_skip: false })
         why = models.problem(pages)
         if why.is_empty() { break }
-        if !chosen { why = "The setting BLOOD_RAIN_URL does not work. $why" }
+        if !chosen { why = "A setting that begins with BLOOD_RAIN does not work. $why" }
     }
     let note = models.open_eyes(pages, answers, window)
     let _ = pages.send(.Ready { note, own: chosen, ears: !models.ears.url.is_empty() })

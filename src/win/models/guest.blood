@@ -85,7 +85,7 @@ fn Guest.gone(g: Guest) -> str { "${g.maker.name()} stopped by itself. Try it on
 fn Guest.says(g: Guest, trouble: str) -> str { "${g.maker.name()} says: $trouble" }
 
 /// The same as `hear`, for an answer that must come at once. After too long a silence it counts as gone.
-priv fn Guest.hear_soon(mut g: Guest) -> Vec<Told> {
+fn Guest.hear_soon(mut g: Guest) -> Vec<Told> {
     if g.quiet > QUIET { g.lost = true; return [Told.Gone] }
     g.hear()
 }
@@ -170,7 +170,12 @@ pub fn think_with_guest(m: Model, maker: Maker, fast: Model, jobs: std.sync.Chan
         if quickly && !job.first && (glance(quick, job, heard, home) || wanted.load(.Acquire) != job.request) { continue }
         if g.lost {
             g.close()
-            g = Guest.open(m, maker) catch { std.sys.IoError { .. } => { quick.close(); return } }
+            g = Guest.open(m, maker) catch { std.sys.IoError { .. } => {
+                let _ = heard.send(broke(job.request, "${maker.name()} does not start any more. Start Blood Rain again."))
+                let _ = Win32.post(home, SAW, 0, 0)
+                quick.close()
+                return
+            } }
         }
         let pictures: Vec<Vec<u8>> = Vec.new()
         if m.pictures {
