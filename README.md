@@ -30,7 +30,7 @@ In short: **Blood Rain is the one that works, and Saccade is a pair of fast eyes
 - **Any model.** It works with every service that has OpenAI-style tool calls, on the internet or on your PC.
 - **It can wait and repeat.** "When the light turns green, click start" becomes an order. Your computer then runs it on each new picture of the screen.
 - **You stay in charge.** Move the mouse and it stops within 6 ms. It asks each time before it sends, buys, deletes or publishes.
-- **Small.** 3 MB that need only Windows, written in [Blood](https://blood-lang.org).
+- **Small.** Both programs together are 6 MB, need only Windows, and are written in [Blood](https://blood-lang.org).
 
 It answers with text and drawings on the screen. It never speaks.
 
