@@ -34,7 +34,8 @@ fn refuse(text: str, alone: bool) -> u8 needs { std.sys.Stdio, blood_rain.win.Ui
     2
 }
 
-fn Models.from_settings() -> Models needs { std.sys.Env, std.sys.Fs, blood_rain.win.Win32 } {
+/// `chosen` if the person has just chosen a thinker in the window, which then wins over the environment.
+fn Models.from_settings(chosen: bool) -> Models needs { std.sys.Env, std.sys.Fs, blood_rain.win.Win32 } {
     let ears = blood_rain.win.Model.at(env("EARS_URL"), env("EARS_KEY"), env("EARS_MODEL"))
     ears.route = if blood_rain.win.is_along(ears) { "" } else { "/audio/transcriptions" }
     ears.patience_ms = 15000
@@ -42,7 +43,7 @@ fn Models.from_settings() -> Models needs { std.sys.Env, std.sys.Fs, blood_rain.
     let url = env("QUICK_URL")
     let fast = blood_rain.win.Model.at(if url == "saccade" || url == "none" { "" } else { url }, env("QUICK_KEY"), env("QUICK_MODEL"))
     fast.route = "/systemone"
-    let thinker = blood_rain.win.Model.at(thinker_setting("URL"), thinker_setting("KEY"), thinker_setting("MODEL"))
+    let thinker = blood_rain.win.Model.at(thinker_setting("URL", chosen), thinker_setting("KEY", chosen), thinker_setting("MODEL", chosen))
     thinker.effort = env("EFFORT")
     thinker.tier = env("TIER")
     thinker.header = env("HEADER").replace("{session}", "blood-rain-${blood_rain.win.Win32.ticks()}-${blood_rain.win.Win32.thread_id()}")

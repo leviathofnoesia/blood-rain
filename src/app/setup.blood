@@ -20,12 +20,13 @@ fn save(url: str, model: str, key: str) needs { std.sys.Env, std.sys.Fs } {
 fn env(name: str) -> str needs { std.sys.Env } { std.sys.Env.var("BLOOD_RAIN_$name") ?? "" }
 
 /// The three settings of the thinker belong together, so they never come from two places.
-fn thinker_setting(name: str) -> str needs { std.sys.Env, std.sys.Fs } { if env("URL").is_empty() { saved(name) } else { env(name) } }
+fn thinker_setting(name: str, chosen: bool) -> str needs { std.sys.Env, std.sys.Fs } { if chosen || env("URL").is_empty() { saved(name) } else { env(name) } }
 
 /// Waits for the thinker and the fast model. `pages` get what to show. Without a `window` a trouble is the end.
 /// `.None` if there is nothing to start, and then the last page says why.
 fn get_ready(pages: std.sync.Channel<blood_rain.win.Page>, answers: std.sync.Channel<blood_rain.win.Choice>, window: bool) -> Option<Models> needs { std.sys.Fs, blood_rain.win.Programs, blood_rain.win.Ui, Senses, blood_rain.win.Win32 } {
-    let models = Models.from_settings()
+    let chosen = env("URL").is_empty()
+    let models = Models.from_settings(chosen)
     let why = ""
     loop {
         if models.thinker.url.is_empty() || !why.is_empty() {
@@ -35,14 +36,16 @@ fn get_ready(pages: std.sync.Channel<blood_rain.win.Page>, answers: std.sync.Cha
                 .Use { url, model, key } => save(url, model, key)
                 _ => return .None
             }
-            models = Models.from_settings()
+            chosen = true
+            models = Models.from_settings(chosen)
         }
         let _ = pages.send(.Wait { what: "Connecting to your thinker", part: -1.0, can_skip: false })
         why = models.problem(pages)
         if why.is_empty() { break }
+        if !chosen { why = "The setting BLOOD_RAIN_URL does not work. $why" }
     }
     let note = models.open_eyes(pages, answers, window)
-    let _ = pages.send(.Ready { note, own: env("URL").is_empty() })
+    let _ = pages.send(.Ready { note, own: chosen, ears: !models.ears.url.is_empty() })
     .Some(models)
 }
 

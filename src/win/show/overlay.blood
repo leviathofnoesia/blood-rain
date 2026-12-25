@@ -127,8 +127,21 @@ pub fn Overlay.drop_card(mut o: Overlay) needs { Ui } {
     let _ = Ui.drop_hotkey(0, 3)
 }
 
+/// Remembers the window to work in. If our start window is in front, it goes away, and the window behind it is meant.
+pub fn Overlay.step_aside(mut o: Overlay) needs { Win32, Gdi, Ui } {
+    if o.typing { return }
+    let front = Win32.foreground()
+    o.back = front
+    let (us, them) = (0u32, 0u32)
+    let _ = Win32.process_of(o.panel, mut us)
+    let _ = Win32.process_of(front, mut them)
+    if us != them { return }
+    let behind = others(front)
+    let _ = Ui.show(front, 0)
+    if !behind.is_empty() { o.back = behind[0].id; let _ = Ui.front(o.back) }
+}
+
 pub fn Overlay.start_typing(mut o: Overlay) needs { Win32, Ui } {
-    if !o.typing { o.back = Win32.foreground() }
     o.typing = true
     let _ = Ui.set_text(o.edit, 12, 0, std.sys.utf8_to_utf16_nul(""))
 }

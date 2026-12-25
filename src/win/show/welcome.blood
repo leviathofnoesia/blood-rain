@@ -6,7 +6,7 @@ pub enum Page {
     Choose { why: str }
     Wait { what: str, part: f64, can_skip: bool }
     /// `own` if the thinker was chosen here, so it can be changed here too.
-    Ready { note: str, own: bool }
+    Ready { note: str, own: bool, ears: bool }
 }
 
 pub enum Choice { Use { url: str, model: str, key: str }, Skip, Change, Go }
@@ -104,8 +104,8 @@ fn Welcome.draw(s: Welcome, mut v: ui.View<WelcomeMsg>) {
                 if part >= 0.0 { ui.kit.progress_bar(mut v, "part", part.to_f32(), 384.0, .Dark) }
                 if can_skip { big(mut v, "skip", "Start without it for now", false, .Skip) }
             }
-            .Ready { note, own } => {
-                v.text_box("how", "Press Ctrl+Shift+Space and say what you want. Press Esc twice to stop it.", .Fill, .Fixed(48.0), v.style(ui.Style {}))
+            .Ready { note, own, ears } => {
+                v.text_box("how", "Open the window to work in, press Ctrl+Shift+Space, and ${if ears { "say" } else { "type" }} what you want. Press Esc twice to stop it.", .Fill, .Fixed(48.0), v.style(ui.Style {}))
                 if !note.is_empty() { v.text_box("note", note, .Fill, .Fixed(80.0), v.style(ui.Style { color: .Some(t.muted) })) }
                 big(mut v, "go", "OK", true, .Go)
                 if own { big(mut v, "change", "Choose another thinker", false, .Change) }

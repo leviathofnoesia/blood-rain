@@ -8,7 +8,8 @@ An app that uses your computer for you. You say or type what you want.
    Claude needs Claude Code on this PC, and ChatGPT needs Codex. If one is
    missing, its page opens.
 
-3. Press Ctrl+Shift+Space and say what you want.
+3. Open the window you want to work in, press Ctrl+Shift+Space, and say or
+   type what you want.
    Esc twice stops everything. Ctrl+Q in the box quits.
 
 With an NVIDIA RTX 30 card or newer, the first start also downloads a model of

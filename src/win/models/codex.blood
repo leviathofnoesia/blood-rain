@@ -57,7 +57,7 @@ priv fn codex_replied(v: std.json.Value) -> Told {
     // To stop or forget something that is over already is no trouble.
     if v.get_view("error") is .Some(e) { return if id > 5 { .Nothing } else { .Done { trouble: text_of(e, "message") } } }
     let .Some(r) = v.get_view("result") else { return .Nothing }
-    if id == 2 { return .Account { is_in: if r.get_view("account") is .Some(a) { !(a is .Null) } else { false } } }
+    if id == 2 { return .Account { kind: if r.get_view("account") is .Some(a) { text_of(a, "type") } else { "" } } }
     if id == 3 { return .Page { url: text_of(r, "authUrl") } }
     if id == 4 { return .Started { thread: if r.get_view("thread") is .Some(t) { text_of(t, "id") } else { "" }, turn: "" } }
     .Nothing

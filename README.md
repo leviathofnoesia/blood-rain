@@ -47,7 +47,7 @@ It answers with text and drawings on the screen. It never speaks.
    - **Use Claude Code.** Needs [Claude Code](https://claude.com/product/claude-code) on this PC. Your subscription pays, and no key is needed.
    - **Continue with ChatGPT.** The same with [Codex](https://openai.com/codex).
    - **I have an API key**, from OpenAI or any service with OpenAI-style tool calls.
-3. Press **Ctrl+Shift+Space** and say what you want.
+3. Open the window you want to work in, press **Ctrl+Shift+Space**, and say or type what you want.
 
 If you are not signed in yet, your browser opens for that. If your NVIDIA card can run the fast model, Blood Rain downloads it at the first start, about 4 GB. You can start without it.
 

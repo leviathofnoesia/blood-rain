@@ -33,7 +33,12 @@ priv fn sign_in_codex(mut g: Guest, pages: std.sync.Channel<Page>) -> str needs 
     loop {
         for t in g.hear() {
             match t {
-                .Account { is_in } => { if is_in { return "" }; g.say(CODEX_SIGN_IN) }
+                .Account { kind } => {
+                    if kind == "chatgpt" { return "" }
+                    // Another login is there, for example with a key, which costs money. It is not ours to throw away.
+                    if !kind.is_empty() { return "Codex on this PC does not use your ChatGPT plan now, but a key or another service. Sign in to Codex with ChatGPT, and then choose it here again." }
+                    g.say(CODEX_SIGN_IN)
+                }
                 .Page { url } => { ask_to_sign_in(pages, "ChatGPT"); browse(url) }
                 .SignedIn { trouble } => return if trouble.is_empty() { "" } else { "The sign-in did not work: $trouble" }
                 .Done { trouble } => return g.says(trouble)
@@ -51,13 +56,16 @@ priv fn try_guest(m: Model, maker: Maker, pages: std.sync.Channel<Page>) -> str 
     if maker == .Codex { let bad = sign_in_codex(mut g, pages); if !bad.is_empty() { return bad } }
     let bad = g.ask("Call the rest tool now.", [])
     if !bad.is_empty() { return bad }
-    let text = ""
+    let (reply, text) = (Reply.new(), "")
     loop {
         for t in g.hear() {
             match t {
                 .Text { piece } => text.push(piece)
                 .Gone => return g.gone()
-                .Done { trouble } => return if !trouble.is_empty() { g.says(trouble) } else if text.contains("\"rest\"") { "" } else { "The model of ${maker.name()} did not call a tool when it was asked to." }
+                .Done { trouble } => {
+                    for line in text.split("\n") { reply.add_line(line) }
+                    return if !trouble.is_empty() { g.says(trouble) } else if reply.names.contains("rest") { "" } else { "The model of ${maker.name()} did not call a tool when it was asked to." }
+                }
                 _ => {}
             }
         }
