@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: A security problem
+    url: https://github.com/leviathofnoesia/blood-rain/security/advisories/new
+    about: It acted without asking, or sent something it should not. Report it in private.
+  - name: A question
+    url: https://github.com/leviathofnoesia/blood-rain/discussions
+    about: How do I ...? Does it work with ...?

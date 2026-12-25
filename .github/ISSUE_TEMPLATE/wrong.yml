@@ -1,0 +1,25 @@
+name: It did the wrong thing
+description: It works, but it clicked the wrong place, misunderstood you, or gave up.
+labels: [wrong action]
+body:
+  - type: markdown
+    attributes: { value: "If it did something risky without asking, [report it in private](https://github.com/leviathofnoesia/blood-rain/security/advisories/new)." }
+  - type: input
+    id: said
+    attributes: { label: "What did you say or type?", description: "Word for word, please." }
+    validations: { required: true }
+  - type: textarea
+    id: did
+    attributes: { label: "What did it do, and what was right?" }
+    validations: { required: true }
+  - type: textarea
+    id: screen
+    attributes: { label: "What was on the screen?", description: "The app or page. A picture helps, but hide private things in it." }
+    validations: { required: true }
+  - type: input
+    id: model
+    attributes: { label: "Models: the thinker and the fast one" }
+    validations: { required: true }
+  - type: dropdown
+    id: often
+    attributes: { label: "How often?", options: [Each time, Now and then, Once] }

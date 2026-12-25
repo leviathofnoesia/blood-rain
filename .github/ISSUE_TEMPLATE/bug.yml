@@ -1,0 +1,28 @@
+name: It does not work
+description: It crashes, does not start, or a part of it is broken.
+labels: [bug]
+body:
+  - type: markdown
+    attributes: { value: "Look at your text and pictures first: they can show private things. Never paste a key." }
+  - type: textarea
+    id: what
+    attributes: { label: "What happened, and what did you expect?", placeholder: "I pressed Ctrl+Shift+Space and ..." }
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes: { label: "How can we see it too?", placeholder: "1. Open ...\n2. Say ..." }
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes: { label: "Version of Blood Rain", placeholder: "0.1.0" }
+    validations: { required: true }
+  - type: input
+    id: model
+    attributes: { label: "Models: the thinker and the fast one", placeholder: "gpt-6-luna, and jev-1.16.0" }
+    validations: { required: true }
+  - type: input
+    id: pc
+    attributes: { label: "Windows, graphics card and number of screens", placeholder: "Windows 11 24H2, RTX 4060, 2 screens" }
+  - type: textarea
+    id: log
+    attributes: { label: "What it wrote in the terminal", render: text }
