@@ -1,0 +1,78 @@
+/// The plan of the film: which shot comes when, and the numbers that it shows. Pictures and sound both follow it.
+namespace blood_rain_film
+
+pub const FPS: u32 = 60
+
+@derive(Copy) pub enum Shot { Title, Name, Clip(u64), Arena, Chart, Meet, How, Race, Parts, Homes, Numbers, End }
+
+/// One sentence of the person, when Enter was pressed, and when the first thing happened after it.
+pub struct Said { text: str, enter: f32, done: f32 }
+
+/// Where the camera looks.
+@derive(Copy) pub struct Look { zoom: f32, x: f32, y: f32 }
+
+/// One recording at its real speed. Times are seconds in the recording. The camera looks at the box while the person types, and goes to `far` at the first Enter.
+pub struct Clip { name: str, from: f32, to: f32, far: Look, said: Vec<Said> }
+
+/// The box where the person types.
+pub const BOX: Look = Look { zoom: 1.6, x: 960.0, y: 322.0 }
+
+pub fn clips() -> Vec<Clip> {
+    [
+        Clip { name: "grid", from: 1.14, to: 8.2, far: Look { zoom: 1.42, x: 960.0, y: 530.0 }, said: [Said { text: "Keep clicking the drop of blood as fast as you can", enter: 1.77, done: 2.86 }] },
+        Clip { name: "ring", from: 1.26, to: 10.2, far: Look { zoom: 1.7, x: 565.0, y: 340.0 }, said: [Said { text: "Circle the export button", enter: 1.77, done: 2.95 }, Said { text: "Thicker", enter: 4.64, done: 5.45 }, Said { text: "Make it green", enter: 7.17, done: 8.29 }] },
+        Clip { name: "cell", from: 1.4, to: 8.2, far: Look { zoom: 1.3, x: 738.0, y: 450.0 }, said: [Said { text: "Put a label that says hunter on the white cell and keep it there", enter: 2.4, done: 3.78 }] },
+        Clip { name: "light", from: 1.38, to: 9.8, far: Look { zoom: 2.0, x: 480.0, y: 300.0 }, said: [Said { text: "When the light turns green, click start", enter: 1.97, done: 2.86 }, Said { text: "The light turns green", enter: 8.33, done: 8.52 }] },
+        Clip { name: "list", from: 1.38, to: 8.8, far: Look { zoom: 2.0, x: 1436.0, y: 258.0 }, said: [Said { text: "Make a shopping list: beets, cherries, red wine", enter: 1.97, done: 2.81 }, Said { text: "Add garlic", enter: 6.21, done: 7.13 }] },
+        Clip { name: "game", from: 1.34, to: 11.2, far: Look { zoom: 1.27, x: 768.0, y: 600.0 }, said: [Said { text: "Play this game by itself", enter: 1.83, done: 2.73 }, Said { text: "Much faster", enter: 6.23, done: 7.64 }] },
+        Clip { name: "mail", from: 1.32, to: 12.9, far: Look { zoom: 1.03, x: 942.0, y: 491.0 }, said: [Said { text: "Write to Andrew that the blood results are ready", enter: 1.92, done: 4.81 }, Said { text: "Andrew Novak, Lab", enter: 6.41, done: 7.21 }] },
+    ]
+}
+
+/// The grid test: name, clicks in a minute, milliseconds for each, and if it is ours. The README says how they were measured.
+pub const GRID: [(str, u32, u32, bool); 5] = [("Blood Rain on this PC", 1286, 45, true), ("Blood Rain with Jev", 339, 174, true), ("Skydive, Fastest", 322, 178, false), ("Skydive, Default", 210, 277, false), ("Computer use before", 12, 4456, false)]
+/// Tasks of the exam done right, and how many there are.
+pub const EXAM: str = "13 of 13"
+
+/// The arena, in one take: the grid test, and the game that it turns into. `wake` is when the clock of the test hits 0, and `play` when the first wave starts.
+pub struct Arena { clip: Clip, wake: f32, play: f32, waves: [f32; 5] }
+
+pub fn arena_take() -> Arena {
+    Arena { clip: Clip { name: "arena", from: 1.32, to: 42.3, far: Look { zoom: 1.42, x: 960.0, y: 530.0 }, said: [Said { text: "Keep clicking the drop of blood as fast as you can", enter: 1.95, done: 3.32 }] }, wake: 9.33, play: 12.55, waves: [17.05, 21.55, 26.05, 30.57, 35.05] }
+}
+
+/// The recordings in the order of the film.
+pub fn takes() -> Vec<Clip> { let v = clips(); v.push(arena_take().clip.clone()); v }
+
+/// Which recording a shot shows.
+pub fn take_of(s: Shot) -> Option<u64> { match s { .Clip(k) => .Some(k), .Arena => .Some(clips().len()), _ => .None } }
+
+/// All shots, and how many seconds each one takes.
+pub fn shots() -> Vec<(Shot, f32)> {
+    let v: Vec<(Shot, f32)> = [(.Title, 4.2), (.Name, 3.4)]
+    let all = clips()
+    let arena = arena_take().clip
+    for i in 0..all.len() { v.push((.Clip(i), all[i].to - all[i].from)) }
+    for s in [(Shot.Chart, 7.0f32), (.Meet, 5.0), (.How, 8.0), (.Race, 5.6), (.Homes, 7.4), (.Parts, 5.6), (.Arena, arena.to - arena.from), (.Numbers, 5.4), (.End, 5.0)] { v.push(s) }
+    v
+}
+
+pub fn seconds() -> f32 {
+    let t: f32 = 0.0
+    for (_, long) in shots() { t += long }
+    t
+}
+
+/// A curtain of blood falls between these two shots. Other shots just follow.
+pub fn is_wiped(a: Shot, b: Shot) -> bool {
+    match (a, b) { (.Clip(_), .Clip(_)) => false, (.Meet, .How) | (.How, .Race) | (.Title, .Name) => false, _ => true }
+}
+
+/// Half the time that a curtain takes.
+pub const HALF: f32 = 0.55
+
+/// How far a spring that starts at second `at` has come at `t`, from 0 to about 1.
+pub fn sprung(s: motion.Spring, t: f32, at: f32) -> f32 { if t <= at { 0.0 } else { motion.sample(s, 0.0, 0.0, 1.0, t - at).x } }
+/// The two springs of the film: one for things that come in, one for the camera.
+pub fn come(t: f32, at: f32) -> f32 { sprung(motion.REFLOW.enter, t, at) }
+pub fn drift(t: f32, at: f32) -> f32 { sprung(motion.DRIFT.enter, t, at) }

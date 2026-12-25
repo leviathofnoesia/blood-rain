@@ -1,0 +1,58 @@
+/// Reads the texts on a picture. Nothing leaves the PC.
+namespace blood_rain.reading
+
+/// A piece of text and its place on the picture. `r` and `b` are not included.
+pub struct Piece { text: str, l: u64, t: u64, r: u64, b: u64 }
+
+/// What a line says, and at which places its first and last sign are.
+struct Text { says: str, first: u64, last: u64 }
+
+/// Most lines are the same in the next picture, so the ones of the last picture are kept.
+pub struct Reader { net: Net, known: std.Map<u64, Text> }
+
+pub fn Reader.new() -> Reader { Reader { net: Net.learned(), known: std.Map.new() } }
+
+/// Adds each piece of text on the picture as a control of the kind `READ`.
+pub fn Reader.read(mut r: Reader, p: blood_rain.Picture, mut out: Vec<blood_rain.Control>) needs { std.tasks.Tasks } {
+    for k in r.pieces(p) {
+        let h = std.hash.WyHash.new(0)
+        h.update(std.bytes.of_str(k.text))
+        out.push(blood_rain.Control { id: h.finish(), kind: blood_rain.READ, name: k.text.clone(), x: p.x + k.l.to_i32(), y: p.y + k.t.to_i32(), w: (k.r - k.l).to_i32(), h: (k.b - k.t).to_i32() })
+    }
+}
+
+/// The texts from top to bottom. A wide gap in a line ends a piece, because the words of a menu do not belong together.
+pub fn Reader.pieces(mut r: Reader, p: blood_rain.Picture) -> Vec<Piece> needs { std.tasks.Tasks } {
+    let light = Light.of(p)
+    let places = strips(light)
+    let marks = [light.mark(s) for s in places]
+    let old = std.mem.replace(mut r.known, std.Map.new())
+    let fresh = [i for i in 0..places.len() if !old.contains(marks[i])]
+    let texts = r.net.texts(light, places, fresh)
+    for i in 0..fresh.len() { r.known.insert(marks[fresh[i]], texts[i].clone()) }
+    let out: Vec<Piece> = Vec.new()
+    for i in 0..places.len() {
+        if !r.known.contains(marks[i]) { r.known.insert(marks[i], (old.get(marks[i]) catch { std.NotFound { .. } => continue }).clone()) }
+        let t = r.known.get(marks[i]) catch { std.NotFound { .. } => continue }
+        if !t.says.is_empty() { out.push(t.at(places[i])) }
+    }
+    out
+}
+
+priv fn Net.texts(n: Net, p: Light, places: Vec<Strip>, which: Vec<u64>) -> Vec<Text> needs { std.tasks.Tasks } {
+    std.tasks.par_map_dynamic(which, 1) { i => n.text_of(n.signs_of(p.cut(places[i]))) }
+}
+
+/// The same for two lines that look exactly the same, wherever they are.
+priv fn Light.mark(p: Light, s: Strip) -> u64 {
+    let h = std.hash.WyHash.new((s.wide().to_u64() << 32) | s.high().to_u64())
+    for y in s.t.to_u64()..s.b.to_u64() { h.update(p.dots.view_of()[y * p.w + s.l.to_u64()..y * p.w + s.r.to_u64()]) }
+    h.finish()
+}
+
+/// An icon in front of a text is found with it, but does not belong to it.
+priv fn Text.at(t: Text, s: Strip) -> Piece {
+    let step = (s.high() + (s.high() / 12 + 1) * 2).to_f32() / TALL.to_f32()
+    let (l, r, far) = (s.l + ((t.first * 2).to_f32() * step).to_u32(), s.l + (((t.last + 1) * 2).to_f32() * step).to_u32(), s.high() / 2)
+    Piece { text: t.says.clone(), l: (if l > s.l + far { l - far / 2 } else { s.l }).to_u64(), t: s.t.to_u64(), r: (if r + far < s.r { r + far / 2 } else { s.r }).to_u64(), b: s.b.to_u64() }
+}

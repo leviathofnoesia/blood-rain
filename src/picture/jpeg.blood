@@ -1,0 +1,231 @@
+/// Packs pictures as JPEG on all cores. Windows can do this too, but it uses only one, and it takes no
+/// advantage of the plain areas that most screens are made of. The quality is the same: 75.
+namespace blood_rain
+
+/// The order in which the numbers of a block are written.
+priv const ZIGZAG: [u8; 64] = [0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63]
+/// How coarse each number may be, for brightness and for colour, row by row.
+priv const LIGHT_STEPS: [u8; 64] = [8, 6, 5, 8, 12, 20, 26, 31, 6, 6, 7, 10, 13, 29, 30, 28, 7, 7, 8, 12, 20, 29, 35, 28, 7, 9, 11, 15, 26, 44, 40, 31, 9, 11, 19, 28, 34, 55, 52, 39, 12, 18, 28, 32, 41, 52, 57, 46, 25, 32, 39, 44, 52, 61, 60, 51, 36, 46, 48, 49, 56, 50, 52, 50]
+priv const COLOUR_STEPS: [u8; 64] = [9, 9, 12, 24, 50, 50, 50, 50, 9, 11, 13, 33, 50, 50, 50, 50, 12, 13, 28, 50, 50, 50, 50, 50, 24, 33, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50]
+/// How many codes there are of each length, and what they mean. These are the usual ones from the standard.
+priv const LIGHT_FIRST: [u8; 16] = [0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0]
+priv const COLOUR_FIRST: [u8; 16] = [0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0]
+priv const FIRST_WORDS: [u8; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+priv const LIGHT_COUNTS: [u8; 16] = [0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 125]
+priv const LIGHT_WORDS: [u8; 162] = [1, 2, 3, 0, 4, 17, 5, 18, 33, 49, 65, 6, 19, 81, 97, 7, 34, 113, 20, 50, 129, 145, 161, 8, 35, 66, 177, 193, 21, 82, 209, 240, 36, 51, 98, 114, 130, 9, 10, 22, 23, 24, 25, 26, 37, 38, 39, 40, 41, 42, 52, 53, 54, 55, 56, 57, 58, 67, 68, 69, 70, 71, 72, 73, 74, 83, 84, 85, 86, 87, 88, 89, 90, 99, 100, 101, 102, 103, 104, 105, 106, 115, 116, 117, 118, 119, 120, 121, 122, 131, 132, 133, 134, 135, 136, 137, 138, 146, 147, 148, 149, 150, 151, 152, 153, 154, 162, 163, 164, 165, 166, 167, 168, 169, 170, 178, 179, 180, 181, 182, 183, 184, 185, 186, 194, 195, 196, 197, 198, 199, 200, 201, 202, 210, 211, 212, 213, 214, 215, 216, 217, 218, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250]
+priv const COLOUR_COUNTS: [u8; 16] = [0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 119]
+priv const COLOUR_WORDS: [u8; 162] = [0, 1, 2, 3, 17, 4, 5, 33, 49, 6, 18, 65, 81, 7, 97, 113, 19, 34, 50, 129, 8, 20, 66, 145, 161, 177, 193, 9, 35, 51, 82, 240, 21, 98, 114, 209, 10, 22, 36, 52, 225, 37, 241, 23, 24, 25, 26, 38, 39, 40, 41, 42, 53, 54, 55, 56, 57, 58, 67, 68, 69, 70, 71, 72, 73, 74, 83, 84, 85, 86, 87, 88, 89, 90, 99, 100, 101, 102, 103, 104, 105, 106, 115, 116, 117, 118, 119, 120, 121, 122, 130, 131, 132, 133, 134, 135, 136, 137, 138, 146, 147, 148, 149, 150, 151, 152, 153, 154, 162, 163, 164, 165, 166, 167, 168, 169, 170, 178, 179, 180, 181, 182, 183, 184, 185, 186, 194, 195, 196, 197, 198, 199, 200, 201, 202, 210, 211, 212, 213, 214, 215, 216, 217, 218, 226, 227, 228, 229, 230, 231, 232, 233, 234, 242, 243, 244, 245, 246, 247, 248, 249, 250]
+
+/// Everything that is needed to pack one kind of block. `scale` holds the steps for a block that lies on its
+/// side, as `turned` leaves it. A code is its bits, times 32, plus how many there are.
+priv struct Coder { scale: Vec<f32>, first: Vec<u32>, rest: Vec<u32> }
+
+priv fn codes(counts: [u8], words: [u8]) -> Vec<u32> {
+    let out: Vec<u32> = Vec.filled(256, 0)
+    let (code, at) = (0u32, 0u64)
+    for length in 0..16u64 {
+        for _ in 0..counts[length] { out[words[at].to_u64()] = code << 5 | (length + 1).to_u32(); code += 1; at += 1 }
+        code = code << 1
+    }
+    out
+}
+
+priv fn coder(steps: [u8], first: [u8], counts: [u8], words: [u8]) -> Coder {
+    // What the fast transform leaves out.
+    let left: [f32; 8] = [1.0, 1.387039845, 1.306562965, 1.175875602, 1.0, 0.785694958, 0.541196100, 0.275899379]
+    let scale: Vec<f32> = Vec.new()
+    for x in 0..8u64 { for y in 0..8u64 { scale.push(1.0f32 / (steps[y * 8 + x].to_f32() * left[x] * left[y] * 8.0)) } }
+    Coder { scale: move scale, first: codes(first, FIRST_WORDS), rest: codes(counts, words) }
+}
+
+/// Bits that wait until they make whole bytes.
+priv struct Bits { out: Vec<u8>, held: u64, n: u32 }
+
+@inline @overflow(wrap)
+priv fn Bits.put(mut b: Bits, bits: u32, n: u32) {
+    b.held = b.held << n.to_u64() | bits.to_u64()
+    b.n += n
+    while b.n >= 8 {
+        b.n -= 8
+        let byte = (b.held >> b.n.to_u64() & 255).to_u8()
+        b.out.push(byte)
+        // 255 starts a marker, so a plain one is followed by a zero.
+        if byte == 255 { b.out.push(0) }
+    }
+}
+
+@inline
+priv fn Bits.code(mut b: Bits, code: u32) { b.put(code >> 5, code & 31) }
+
+/// How many bits a number needs, and the bits.
+@inline @overflow(wrap)
+priv fn sized(v: i32) -> (u32, u32) {
+    let size = 32 - (if v < 0 { -v } else { v }).to_u32().leading_zeros()
+    // A negative one is written as if it were the smallest number of its size, plus the rest.
+    (size, if v < 0 { (v + (1i32 << size.to_i32()) - 1).to_u32() } else { v.to_u32() })
+}
+
+/// One pass of the transform, down all eight columns at once.
+@inline(always)
+priv fn pass(mut b: [f32]) {
+    let at: [simd<f32, 8>; 8] = [std.simd.f32x8.load_slice(b, 0), std.simd.f32x8.load_slice(b, 8), std.simd.f32x8.load_slice(b, 16), std.simd.f32x8.load_slice(b, 24), std.simd.f32x8.load_slice(b, 32), std.simd.f32x8.load_slice(b, 40), std.simd.f32x8.load_slice(b, 48), std.simd.f32x8.load_slice(b, 56)]
+    let (a0, a7, a1, a6) = (at[0] + at[7], at[0] - at[7], at[1] + at[6], at[1] - at[6])
+    let (a2, a5, a3, a4) = (at[2] + at[5], at[2] - at[5], at[3] + at[4], at[3] - at[4])
+    let half = std.simd.f32x8.splat(0.707106781)
+    let (b0, b3, b1) = (a0 + a3, a0 - a3, a1 + a2)
+    let z = (a1 - a2 + b3) * half
+    let (c0, c1, c2) = (a4 + a5, (a5 + a6) * half, a6 + a7)
+    let turn = (c0 - c2) * std.simd.f32x8.splat(0.382683433)
+    let (p, q) = (c0 * std.simd.f32x8.splat(0.541196100) + turn, c2 * std.simd.f32x8.splat(1.306562965) + turn)
+    let (s, t) = (a7 + c1, a7 - c1)
+    std.simd.f32x8.store_slice(b0 + b1, mut b, 0)
+    std.simd.f32x8.store_slice(s + q, mut b, 8)
+    std.simd.f32x8.store_slice(b3 + z, mut b, 16)
+    std.simd.f32x8.store_slice(t - p, mut b, 24)
+    std.simd.f32x8.store_slice(b0 - b1, mut b, 32)
+    std.simd.f32x8.store_slice(t + p, mut b, 40)
+    std.simd.f32x8.store_slice(b3 - z, mut b, 48)
+    std.simd.f32x8.store_slice(s - q, mut b, 56)
+}
+
+/// Packs the 8 by 8 block of `plane` that starts at `at`. `last` is the first number of the block before it.
+@overflow(wrap)
+priv fn Bits.block(mut b: Bits, plane: [f32], at: u64, across: u64, k: Coder, mut last: i32, mut work: [f32], mut side: [f32]) {
+    let first = plane[at]
+    let plain = std.simd.f32x8.splat(first)
+    let flat = true
+    for y in 0..8u64 {
+        let row = std.simd.f32x8.load_slice(plane, at + y * across)
+        std.simd.f32x8.store_slice(row, mut work, y * 8)
+        if !(row == plain).all() { flat = false }
+    }
+    if flat {
+        let v = whole(first * 64.0 * k.scale[0])
+        let (size, bits) = sized(v - last)
+        last = v
+        b.code(k.first[size.to_u64()])
+        b.put(bits, size)
+        b.code(k.rest[0])
+        return
+    }
+    pass(mut work)
+    for y in 0..8u64 { for x in 0..8u64 { side[x * 8 + y] = work[y * 8 + x] } }
+    pass(mut side)
+    for y in 0..8u64 { std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(side, y * 8) * std.simd.f32x8.load_slice(k.scale, y * 8), mut side, y * 8) }
+    let v = whole(side[0])
+    let (size, bits) = sized(v - last)
+    last = v
+    b.code(k.first[size.to_u64()])
+    b.put(bits, size)
+    let zeros: u32 = 0
+    for i in 1..64u64 {
+        let z = ZIGZAG[i].to_u64()
+        let v = whole(side[(z & 7) * 8 + (z >> 3)])
+        if v == 0 { zeros += 1; continue }
+        while zeros >= 16 { b.code(k.rest[0xF0]); zeros -= 16 }
+        let (size, bits) = sized(v)
+        b.code(k.rest[(zeros << 4 | size).to_u64()])
+        b.put(bits, size)
+        zeros = 0
+    }
+    if zeros > 0 { b.code(k.rest[0]) }
+}
+
+/// The nearest whole number.
+@inline
+priv fn whole(v: f32) -> i32 { (v + if v < 0.0 { -0.5f32 } else { 0.5 }).to_i32() }
+
+/// Packs 16 rows of the picture, from row `16 * n` on. Colour gets half the detail, as eyes do not mind.
+@overflow(wrap)
+priv fn strip(p: Picture, n: u64, light: Coder, colour: Coder) -> Vec<u8> {
+    let across = (p.w + 15) / 16 * 16
+    let half = across / 2
+    let line: Vec<u32> = Vec.filled(across, 0)
+    let y_plane: Vec<f32> = Vec.filled(across * 16, 0.0)
+    let blue: Vec<f32> = Vec.filled(half * 8, 0.0)
+    let red: Vec<f32> = Vec.filled(half * 8, 0.0)
+    let low = std.simd.u32x8.splat(255)
+    let (blues, reds): (Vec<f32>, Vec<f32>) = (Vec.filled(across, 0.0), Vec.filled(across, 0.0))
+    for y in 0..16u64 {
+        // The last row and dot are repeated where the picture ends.
+        let from = std.num.min(n * 16 + y, p.h - 1) * p.w
+        let whole_row = line.slice_mut(0, p.w)
+        whole_row.copy_from(p.pixels.slice(from, from + p.w))
+        for x in p.w..across { line[x] = line[p.w - 1] }
+        for i in 0..across / 8 {
+            let x = i * 8
+            let d = std.simd.u32x8.load_slice(line, x)
+            let (r, g, b) = (std.simd.u32x8.to_f32(d >> 16 & low), std.simd.u32x8.to_f32(d >> 8 & low), std.simd.u32x8.to_f32(d & low))
+            let v = r * std.simd.f32x8.splat(0.299) + g * std.simd.f32x8.splat(0.587) + b * std.simd.f32x8.splat(0.114)
+            std.simd.f32x8.store_slice(v - std.simd.f32x8.splat(128.0), mut y_plane, y * across + x)
+            // A quarter of each, because four dots share one colour.
+            let (cb, cr) = ((b - v) * std.simd.f32x8.splat(0.141083523), (r - v) * std.simd.f32x8.splat(0.178316690))
+            if y & 1 == 0 {
+                std.simd.f32x8.store_slice(cb, mut blues, x)
+                std.simd.f32x8.store_slice(cr, mut reds, x)
+            } else {
+                std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(blues, x) + cb, mut blues, x)
+                std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(reds, x) + cr, mut reds, x)
+            }
+        }
+        if y & 1 == 1 {
+            let to = y / 2 * half
+            for x in 0..half { blue[to + x] = blues[x * 2] + blues[x * 2 + 1]; red[to + x] = reds[x * 2] + reds[x * 2 + 1] }
+        }
+    }
+    let b = Bits { out: Vec.with_capacity(4096), held: 0, n: 0 }
+    let (work, side): ([f32; 64], [f32; 64]) = ([0.0; 64], [0.0; 64])
+    let (last_y, last_b, last_r) = (0i32, 0i32, 0i32)
+    for i in 0..across / 16 {
+        for at in [i * 16, i * 16 + 8, across * 8 + i * 16, across * 8 + i * 16 + 8] { b.block(y_plane, at, across, light, mut last_y, mut work, mut side) }
+        b.block(blue, i * 8, half, colour, mut last_b, mut work, mut side)
+        b.block(red, i * 8, half, colour, mut last_r, mut work, mut side)
+    }
+    // Ones fill up the last byte. Each strip stands alone, so they can be made at the same time.
+    if b.n > 0 { b.put((1u32 << (8 - b.n)) - 1, 8 - b.n) }
+    b.out
+}
+
+priv fn big(mut out: Vec<u8>, n: u64) { out.push((n >> 8 & 255).to_u8()); out.push((n & 255).to_u8()) }
+
+/// The picture as a JPEG file.
+pub fn Picture.jpeg(p: Picture) -> Vec<u8> needs { std.tasks.Tasks } {
+    let (light, colour) = (coder(LIGHT_STEPS, LIGHT_FIRST, LIGHT_COUNTS, LIGHT_WORDS), coder(COLOUR_STEPS, COLOUR_FIRST, COLOUR_COUNTS, COLOUR_WORDS))
+    let out: Vec<u8> = Vec.with_capacity(65536)
+    std.Vec.append_copy(mut out, b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00")
+    for (id, steps) in [(0u8, LIGHT_STEPS), (1u8, COLOUR_STEPS)] {
+        std.Vec.append_copy(mut out, b"\xff\xdb\x00\x43")
+        out.push(id)
+        for z in ZIGZAG { out.push(steps[z.to_u64()]) }
+    }
+    std.Vec.append_copy(mut out, b"\xff\xc0\x00\x11\x08")
+    big(mut out, p.h)
+    big(mut out, p.w)
+    std.Vec.append_copy(mut out, b"\x03\x01\x22\x00\x02\x11\x01\x03\x11\x01")
+    table(mut out, 0x00, LIGHT_FIRST, FIRST_WORDS)
+    table(mut out, 0x10, LIGHT_COUNTS, LIGHT_WORDS)
+    table(mut out, 0x01, COLOUR_FIRST, FIRST_WORDS)
+    table(mut out, 0x11, COLOUR_COUNTS, COLOUR_WORDS)
+    // A mark after each strip, where the count starts again.
+    std.Vec.append_copy(mut out, b"\xff\xdd\x00\x04")
+    big(mut out, (p.w + 15) / 16)
+    std.Vec.append_copy(mut out, b"\xff\xda\x00\x0c\x03\x01\x00\x02\x11\x03\x11\x00\x3f\x00")
+    let numbers: Vec<u64> = Vec.new()
+    for i in 0..(p.h + 15) / 16 { numbers.push(i) }
+    let strips = std.tasks.par_map(numbers) { i => strip(p, i, light, colour) }
+    for i in 0..strips.len() {
+        if i > 0 { out.push(255); out.push(0xD0 + ((i - 1) % 8).to_u8()) }
+        std.Vec.append_copy(mut out, strips[i])
+    }
+    out.push(255)
+    out.push(0xD9)
+    out
+}
+
+priv fn table(mut out: Vec<u8>, id: u8, counts: [u8], words: [u8]) {
+    std.Vec.append_copy(mut out, b"\xff\xc4")
+    big(mut out, 19 + words.len)
+    out.push(id)
+    for x in counts { out.push(x) }
+    for x in words { out.push(x) }
+}

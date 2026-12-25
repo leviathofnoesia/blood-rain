@@ -1,0 +1,234 @@
+/// The picture and the letters on it. Reads outlines from a TrueType file and fills them. The reader comes from the film about Tick.
+namespace blood_rain_film
+
+pub const W: u64 = 1920
+pub const H: u64 = 1080
+
+pub const INK: Color = Color { r: 0.965, g: 0.94, b: 0.93 }
+pub const SOFT: Color = Color { r: 0.62, g: 0.56, b: 0.57 }
+pub const RED: Color = Color { r: 0.95, g: 0.13, b: 0.22 }
+pub const ICE: Color = Color { r: 0.62, g: 0.76, b: 0.86 }
+
+pub struct Font { data: Vec<u8>, glyf: u64, loca: u64, long_loca: bool, cmap: u64, hmtx: u64, wide: u64, upem: f64 }
+
+/// The two fonts of the film.
+pub struct Fonts { bold: Font, plain: Font }
+
+/// Where the `x` of a line sits on it.
+@derive(Copy) pub enum Align { Left, Center, Right }
+
+/// One full picture and the scratch space the rasterizer uses again.
+pub struct Layer { canvas: svg.Canvas, scratch: svg.RasterScratch, path: svg.PathBuf }
+
+pub fn Layer.new() -> Layer {
+    Layer { canvas: svg.Canvas { width: W, height: H, pixels: Vec.filled<u8>(W * H * 4, 0) }, scratch: svg.raster_scratch_new(W, H), path: svg.path_buf_new(256) }
+}
+
+@inline priv fn byte(x: f32) -> u8 { clamp(x * 255.0 + 0.5, 0.0, 255.0).to_u8() }
+
+/// Mixes a color into one dot.
+@inline pub fn Layer.dot(mut l: Layer, x: u64, y: u64, c: Color, a: f32) {
+    let i = (y * W + x) * 4
+    let p = l.canvas.pixels.slice_mut(i, i + 4)
+    let k = 1.0 - a
+    p[0] = byte(p[0].to_f32() / 255.0 * k + c.r * a)
+    p[1] = byte(p[1].to_f32() / 255.0 * k + c.g * a)
+    p[2] = byte(p[2].to_f32() / 255.0 * k + c.b * a)
+    p[3] = 255
+}
+
+priv fn u16_at(d: [u8], i: u64) -> u64 { (d[i].to_u64() << 8) | d[i + 1].to_u64() }
+priv fn u32_at(d: [u8], i: u64) -> u64 { (u16_at(d, i) << 16) | u16_at(d, i + 2) }
+priv fn i16_at(d: [u8], i: u64) -> f64 {
+    let v = u16_at(d, i).to_f64()
+    if v >= 32768.0 { v - 65536.0 } else { v }
+}
+
+pub fn Font.parse(move data: Vec<u8>) -> Font {
+    let glyf: u64 = 0
+    let loca: u64 = 0
+    let cmap: u64 = 0
+    let hmtx: u64 = 0
+    let head: u64 = 0
+    let hhea: u64 = 0
+    for i in 0..u16_at(data, 4) {
+        let at = 12 + i * 16
+        let off = u32_at(data, at + 8)
+        match u32_at(data, at) {
+            0x676c7966 => glyf = off,
+            0x6c6f6361 => loca = off,
+            0x636d6170 => cmap = off,
+            0x686d7478 => hmtx = off,
+            0x68656164 => head = off,
+            0x68686561 => hhea = off,
+            _ => {}
+        }
+    }
+    let sub: u64 = 0
+    for i in 0..u16_at(data, cmap + 2) {
+        let at = cmap + u32_at(data, cmap + 8 + i * 8)
+        if u16_at(data, at) == 4 { sub = at }
+    }
+    let upem = u16_at(data, head + 18).to_f64()
+    let long_loca = u16_at(data, head + 50) == 1
+    let wide = u16_at(data, hhea + 34)
+    Font { data: move data, glyf, loca, long_loca, cmap: sub, hmtx, wide, upem }
+}
+
+priv fn Font.glyph(f: Font, c: u64) -> u64 {
+    let d: [u8] = f.data
+    let segs = u16_at(d, f.cmap + 6) / 2
+    let ends = f.cmap + 14
+    let starts = ends + segs * 2 + 2
+    let deltas = starts + segs * 2
+    let ranges = deltas + segs * 2
+    for i in 0..segs {
+        if u16_at(d, ends + i * 2) < c { continue }
+        let start = u16_at(d, starts + i * 2)
+        if start > c { return 0 }
+        let delta = u16_at(d, deltas + i * 2)
+        let range = u16_at(d, ranges + i * 2)
+        if range == 0 { return (c + delta) % 65536 }
+        return (u16_at(d, ranges + i * 2 + range + (c - start) * 2) + delta) % 65536
+    }
+    0
+}
+
+priv fn Font.outline(f: Font, glyph: u64, dx: f64, dy: f64, mut out: svg.PathBuf) {
+    let d: [u8] = f.data
+    let from = if f.long_loca { u32_at(d, f.loca + glyph * 4) } else { u16_at(d, f.loca + glyph * 2) * 2 }
+    let to = if f.long_loca { u32_at(d, f.loca + glyph * 4 + 4) } else { u16_at(d, f.loca + glyph * 2 + 2) * 2 }
+    if from == to { return }
+    let at = f.glyf + from
+    let contours = i16_at(d, at)
+    if contours < 0.0 { f.parts(at + 10, dx, dy, mut out); return }
+    let n = contours.to_u64()
+    let points = u16_at(d, at + 10 + (n - 1) * 2) + 1
+    let p = at + 10 + n * 2
+    p += 2 + u16_at(d, p)
+    let flags: Vec<u64> = []
+    while flags.len() < points {
+        let flag = d[p].to_u64()
+        p += 1
+        flags.push(flag)
+        if flag & 8 != 0 {
+            for _r in 0..d[p].to_u64() { flags.push(flag) }
+            p += 1
+        }
+    }
+    let xs: Vec<f64> = []
+    let ys: Vec<f64> = []
+    p = coords(d, flags, 2, 16, p, mut xs)
+    let _ = coords(d, flags, 4, 32, p, mut ys)
+    let first: u64 = 0
+    for c in 0..n {
+        let last = u16_at(d, at + 10 + c * 2)
+        contour(flags, xs, ys, first, last, dx, dy, mut out)
+        first = last + 1
+    }
+}
+
+/// Reads one axis of the points. `short` and `same` are the flag bits for that axis.
+priv fn coords(d: [u8], flags: Vec<u64>, short: u64, same: u64, start: u64, mut out: Vec<f64>) -> u64 {
+    let p = start
+    let v = 0.0
+    for flag in flags {
+        if flag & short != 0 {
+            let step = d[p].to_f64()
+            v += if flag & same != 0 { step } else { -step }
+            p += 1
+        } else if flag & same == 0 {
+            v += i16_at(d, p)
+            p += 2
+        }
+        out.push(v)
+    }
+    p
+}
+
+priv fn contour(flags: Vec<u64>, xs: Vec<f64>, ys: Vec<f64>, first: u64, last: u64, dx: f64, dy: f64, mut out: svg.PathBuf) {
+    let n = last + 1 - first
+    let sx = xs[first] + dx
+    let sy = ys[first] + dy
+    if flags[first] & 1 == 0 {
+        sx = (xs[first] + xs[last]) / 2.0 + dx
+        sy = (ys[first] + ys[last]) / 2.0 + dy
+    }
+    out.move_to(sx, sy)
+    let held = false
+    let cx = 0.0
+    let cy = 0.0
+    let skip: u64 = if flags[first] & 1 == 0 { 0 } else { 1 }
+    for i in skip..n {
+        let x = xs[first + i] + dx
+        let y = ys[first + i] + dy
+        if flags[first + i] & 1 != 0 {
+            if held { out.quad_to(cx, cy, x, y) } else { out.line_to(x, y) }
+            held = false
+        } else {
+            if held { out.quad_to(cx, cy, (cx + x) / 2.0, (cy + y) / 2.0) }
+            held = true
+            cx = x
+            cy = y
+        }
+    }
+    if held { out.quad_to(cx, cy, sx, sy) }
+    out.close()
+}
+
+/// A glyph made of other glyphs, each moved into place.
+priv fn Font.parts(f: Font, start: u64, dx: f64, dy: f64, mut out: svg.PathBuf) {
+    let d: [u8] = f.data
+    let p = start
+    loop {
+        let flag = u16_at(d, p)
+        let glyph = u16_at(d, p + 2)
+        p += 4
+        let ox = 0.0
+        let oy = 0.0
+        if flag & 1 != 0 { ox = i16_at(d, p); oy = i16_at(d, p + 2); p += 4 }
+        else {
+            ox = d[p].to_f64()
+            oy = d[p + 1].to_f64()
+            if ox > 127.0 { ox -= 256.0 }
+            if oy > 127.0 { oy -= 256.0 }
+            p += 2
+        }
+        if flag & 8 != 0 { p += 2 }
+        if flag & 64 != 0 { p += 4 }
+        if flag & 128 != 0 { p += 8 }
+        f.outline(glyph, dx + ox, dy + oy, mut out)
+        if flag & 32 == 0 { break }
+    }
+}
+
+/// Letters stand a little closer than the font says, as big type should.
+priv const TIGHT: f64 = -0.032
+
+priv fn Font.step(f: Font, glyph: u64, size: f64) -> f64 { (u16_at(f.data, f.hmtx + std.num.min(glyph, f.wide - 1) * 4).to_f64() / f.upem + TIGHT) * size }
+
+pub fn Font.width(f: Font, s: str, size: f32) -> f32 {
+    let w = 0.0
+    for c in s.chars() { w += f.step(f.glyph(c.to_u64()), size.to_f64()) }
+    w.to_f32()
+}
+
+/// Draws `s` with its baseline at `y`. Gives the place where the line ends.
+pub fn Font.draw(f: Font, mut l: Layer, s: str, x: f32, y: f32, size: f32, color: Color, alpha: f32, align: Align) -> f32 {
+    let w = f.width(s, size)
+    let left = match align { .Left => x, .Center => x - w / 2.0, .Right => x - w }
+    if alpha <= 0.004 { return left + w }
+    let k = size.to_f64() / f.upem
+    let ink = svg.pack_premul(svg.rgba(byte(color.r), byte(color.g), byte(color.b), 255), std.f64.min(alpha.to_f64(), 1.0))
+    let at = left.to_f64()
+    for c in s.chars() {
+        let g = f.glyph(c.to_u64())
+        if c.to_u64() != 32 {
+            l.path.clear()
+            f.outline(g, 0.0, 0.0, mut l.path)
+            svg.raster_fill_solid(mut l.canvas, l.path, svg.Transform { a: k, b: 0.0, c: 0.0, d: -k, e: at, f: y.to_f64() }, .NonZero, ink, mut l.scratch)
+        }
+        at += f.step(g, size.to_f64())
+    }
+    left + w
+}

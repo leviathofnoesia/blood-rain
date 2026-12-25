@@ -1,0 +1,34 @@
+/// Answers yes-or-no questions about the picture, for orders that wait until something can be seen.
+namespace blood_rain.win
+
+pub struct Glimpse { order: u64, state: str, picture: blood_rain.Picture }
+
+/// In tests, clear answers were outside of this range. In between there is no answer.
+priv const YES: f64 = 0.7
+priv const NO: f64 = 0.3
+
+/// Takes questions until `questions` closes.
+pub fn judge(m: Model, questions: std.sync.Channel<Glimpse>, heard: std.sync.Channel<Heard>, home: u32) needs { std.tasks.Tasks, std.Unsafe, Win32, Sockets, Http } {
+    let fast = Fast.open(m, PICTURE_MS)
+    if !fast.is_set() { return }
+    fast.warm()
+    loop {
+        let g = questions.recv() catch { std.sync.ChannelClosed { .. } => break }
+        let (chance, trouble) = ask(fast, g)
+        let sure = trouble.is_empty() && (chance >= YES || chance <= NO)
+        let _ = heard.send(Heard { event: .Judged { order: g.order, yes: chance >= YES, sure }, trouble })
+        let _ = Win32.post(home, SAW, 0, 0)
+    }
+    fast.close()
+}
+
+/// How likely the answer is yes, and what went wrong, if anything.
+priv fn ask(f: Fast, g: Glimpse) -> (f64, str) needs { std.tasks.Tasks, std.Unsafe, Win32, Sockets, Http } {
+    // The two models understand different questions. The one on this PC gets no name for its picture.
+    let question = if f.m.is_here() { "Is this true on the screen right now: ${g.state}" } else { "A person waits until this has happened: \"${g.state}\". Judge only by the colour or state on `screen` now, not by how it was before. Is it in the end state?" }
+    let (answers, trouble) = f.about_picture(g.picture, if f.m.is_here() { g.picture.edge_for(blood_rain.FULL_LOOK) } else { LONG_EDGE }, "{\"q\":{\"type\":\"noul\",\"instructions\":${std.json.encode(question)}}}")
+    let .Some(a) = answers else { return (0.5, trouble) }
+    let .Some(q) = a.get_view("q") else { return (0.5, "") }
+    let .Some(p) = q.get_view("noul") else { return (0.5, "") }
+    (p.as_f64() ?? 0.5, "")
+}

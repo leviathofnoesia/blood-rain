@@ -1,0 +1,43 @@
+/// Finds the windows on the desktop and where they are.
+namespace blood_rain.win
+
+
+pub shareable extern service Gdi {
+    fn memory_dc(dc: u64) -> u64 = "CreateCompatibleDC";
+    fn delete_dc(dc: u64) -> i32 = "DeleteDC";
+    fn select(dc: u64, thing: u64) -> u64 = "SelectObject";
+    fn delete(thing: u64) -> i32 = "DeleteObject";
+    fn next(hwnd: u64, how: u32) -> u64 = "GetWindow";
+    fn top(hwnd: u64) -> u64 = "GetTopWindow";
+    fn visible(hwnd: u64) -> i32 = "IsWindowVisible";
+    fn frame(hwnd: u64, what: u32, mut r: Rect, size: u32) -> i32 = "DwmGetWindowAttribute";
+    fn cloaked(hwnd: u64, what: u32, mut v: u32, size: u32) -> i32 = "DwmGetWindowAttribute";
+}
+
+/// The window in front, then its open menus and popups. Empty when nothing is in front.
+pub fn windows_in_front() -> Vec<u64> needs { Win32, Gdi } {
+    let out: Vec<u64> = Vec.new()
+    let front = Win32.ancestor(Win32.foreground(), 2)
+    if front == 0 { return out }
+    out.push(front)
+    let h = Gdi.top(0)
+    for _ in 0..2000u64 {
+        if h == 0 || h == front { break }
+        if Gdi.visible(h) != 0 && same_app(front, h) && !is_empty(bounds(h)) {
+            let hidden: u32 = 0
+            let _ = Gdi.cloaked(h, 14, mut hidden, 4)
+            if hidden == 0 { out.push(h) }
+        }
+        h = Gdi.next(h, 2)
+    }
+    out
+}
+
+/// The visible edge of a window, without the wide invisible border Windows adds for resizing.
+pub fn bounds(hwnd: u64) -> Rect needs { Gdi } {
+    let r = Rect { left: 0, top: 0, right: 0, bottom: 0 }
+    if Gdi.frame(hwnd, 9, mut r, 16) != 0 { return Rect { left: 0, top: 0, right: 0, bottom: 0 } }
+    r
+}
+
+pub fn is_empty(r: Rect) -> bool { r.right <= r.left || r.bottom <= r.top }

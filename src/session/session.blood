@@ -1,0 +1,321 @@
+/// The one owner of the live session. Pure: time and events come in, effects go out.
+///
+/// Hearing, thinking, acting and standing orders overlap. The person can always change what is going on.
+/// The caller must run `handle` and then its effects on the thread that owns the input hook, in order,
+/// before taking the next event. That is what makes a takeover beat an action.
+namespace blood_rain
+
+pub const QUIET_MS: u64 = 1000
+pub const APPROVE_MS: u64 = 15000
+pub const SETTLE_MS: u64 = 3000
+/// The first look at a browser takes long: it lists its page only once somebody asks.
+pub const SEE_MS: u64 = 6000
+/// After an action with no visible effect, ask the thinker again this soon.
+pub const CHANGE_MS: u64 = 1500
+pub const ACT_MS: u64 = 30000
+/// Long, because some models think quietly before the first line. The person can always stop it.
+pub const BRAIN_MS: u64 = 60000
+pub const MAX_MISSES: u64 = 3
+/// Thinker calls after the person last said something. A restless screen must not cost money without end.
+pub const MAX_THINKS: u64 = 60
+
+pub struct Session {
+    on: bool
+    hands: Hands
+    /// When the current wait of the hands began.
+    since: u64
+    moves: u64
+    screen: Option<Screen>
+    /// Why the thinker should be asked next.
+    want: Option<Why>
+    request: u64
+    thought: Thought
+    /// The sentence is not over yet.
+    early: bool
+    /// The person pressed a button of a part, and nothing has come of it yet.
+    pressed: bool
+    /// The question was already asked again since the last action, because the screen changed under it.
+    renewed: bool
+    rest: bool
+    thinks: u64
+    misses: u64
+    // The hands.
+    act: u64
+    act_order: u64
+    /// When the last input was done. What was seen before that is out of date.
+    acted_at: u64
+    settling: bool
+    /// What there was to choose from before the last text was typed. Empty after any other action.
+    knew: Vec<str>
+    /// An order has acted since the last look, so a planned line needs a new one.
+    dirty: bool
+    /// When the newest screen came in.
+    saw_at: u64
+    before: u64
+    unfinished: bool
+    card: u64
+    /// Controls without a name where the person said that we may work.
+    areas: Vec<(u64, u64)>
+    orders: Vec<Standing>
+    made: u64
+    /// The order that the thinker was woken for, because its model was not sure.
+    doubt: u64
+}
+
+pub fn Session.new() -> Session {
+    Session {
+        on: false, hands: .Free, since: 0, moves: 0, screen: .None, want: .None, request: 0, thought: Thought.none(), early: false, pressed: false, renewed: false,
+        rest: true, thinks: 0, misses: 0, act: 0, act_order: 0, acted_at: 0, settling: false, knew: Vec.new(), dirty: false, saw_at: 0, before: 0, unfinished: false, card: 0,
+        areas: Vec.new(), orders: Vec.new(), made: 0, doubt: 0,
+    }
+}
+
+/// True while there is work under way, apart from standing orders.
+pub fn Session.is_busy(c: Session) -> bool { c.on && !c.rest }
+
+/// When to send the next `Tick`. Everything that waits has one, so nothing can wait forever.
+pub fn Session.due(c: Session) -> Option<u64> {
+    if !c.on { return .None }
+    let at: Option<u64> = .None
+    match c.hands {
+        .Yours => at = .Some(c.since + QUIET_MS)
+        .Asking => at = .Some(c.since + APPROVE_MS)
+        .Acting => at = .Some(c.since + ACT_MS)
+        .Free => {
+            if c.screen.is_none() { if !c.rest { at = .Some(c.since + SEE_MS) } }
+            else if c.settling { at = .Some(c.since + CHANGE_MS) }
+            else if c.early || !c.thought.queue.is_empty() { at = .Some(c.since + if c.early { APPROVE_MS } else { SETTLE_MS }) }
+            if c.screen.is_some() {
+                for o in c.orders { if o.order.when is .Every { .. } { at = sooner(at, o.next_at) } }
+                if c.next_question() is .Some(t) { at = sooner(at, t) }
+            }
+        }
+    }
+    if c.thought.open { at = sooner(at, c.thought.heard + BRAIN_MS) }
+    at
+}
+
+priv fn sooner(a: Option<u64>, b: u64) -> Option<u64> { if a is .Some(x) { .Some(std.num.min(x, b)) } else { .Some(b) } }
+
+pub fn Session.handle(mut c: Session, now: u64, move e: Event, mut out: Vec<Effect>) {
+    if c.due() is .Some(t) { if now >= t { c.expire(now, mut out) } }
+    match move e {
+        .On => if !c.on { c.on = true; c.rest = true; c.look(now, mut out) }
+        .Off => if c.on {
+            c.quiet(mut out)
+            c.on = false
+            c.screen = .None
+            c.areas.clear()
+            c.moves += 1
+            out.push(.Look { moves: 0, acted: false })
+        }
+        .Quiet => if c.on { c.quiet(mut out); c.look(now, mut out) }
+        .Words { early, same, typed } => if c.on { c.pressed = false; c.words(now, early, same, typed, mut out) }
+        .Chose => if c.on { c.pressed = true; c.words(now, false, false, true, mut out) }
+        .Touch => if c.on { c.touch(now, mut out) }
+        .Yes { card } => if c.hands == .Asking && card == c.card {
+            c.thought.approved = true
+            c.hands = .Free
+            c.since = now
+            out.push(.Hide)
+        }
+        .No => if c.hands == .Asking { c.refuse("The person said no to that. Do not do it again unless they ask.", "Not done.", mut out) }
+        .Saw { screen } => c.saw(now, move screen, mut out)
+        .Planned { request, line } => if c.hears(request) {
+            c.thought.heard = now
+            c.thought.queue.push(move line)
+        }
+        .PlanEnd { request, rest } => if c.hears(request) {
+            c.thought.open = false
+            c.thought.ending = rest || (!c.thought.ran && c.thought.queue.is_empty())
+        }
+        .Garbled { request, call } => if c.hears(request) {
+            c.thought.open = false
+            c.thought.garbled = true
+            out.push(.Note { text: "This call did not run: $call" })
+        }
+        .Broke { request } => if c.hears(request) { c.give_up("The model did not answer.", mut out) }
+        .Did { act, ok } => if c.hands == .Acting && act == c.act { c.did(now, ok, mut out) }
+        .Found { order, window, at, seen } => c.found(now, order, window, at, seen, mut out)
+        .Unsure { order } => c.doubt(order, mut out)
+        .Judged { order, yes, sure } => c.judged(now, order, yes, sure, mut out)
+        .Tick => ()
+    }
+    c.advance(now, mut out)
+    c.ask_pictures(now, mut out)
+}
+
+/// True if the answer to this request still counts.
+priv fn Session.hears(c: Session, request: u64) -> bool { c.thought.open && request == c.request }
+
+priv fn Session.saw(mut c: Session, now: u64, move screen: Screen, mut out: Vec<Effect>) {
+    if screen.moves != c.moves || c.hands == .Acting || !c.on { return }
+    c.saw_at = now
+    if c.settling && screen.print != c.before { c.settling = false; c.misses = 0 }
+    let first = c.screen.is_none()
+    if first { c.since = now }
+    let gone = screen.print != c.thought.print && (now < c.acted_at + SETTLE_MS || c.thought.grid.turned(screen.grid))
+    // A planned line goes first, or a busy order could keep it waiting for ever.
+    if c.thought.queue.is_empty() { c.wake_orders(now, screen, mut out) }
+    c.screen = .Some(move screen)
+    // A list of people or places that came up while typing makes the rest of the plan a guess.
+    if (c.thought.open || !c.thought.queue.is_empty()) && c.has_new_choices() {
+        c.drop_thought(mut out)
+        c.want = .Some(.Appeared)
+    }
+    // A click first changes the button and then the page. If the page changes before the thinker has
+    // said anything, ask again about the new one. Once per action, or a restless screen would stall it.
+    // Without an action of ours, one thing that moves is no reason to start over. A whole new page is.
+    if c.thought.open && gone && !c.renewed && !c.thought.ran && !c.thought.told && c.thought.queue.is_empty() && c.hands != .Yours {
+        let why = c.thought.why
+        c.drop_thought(mut out)
+        c.renewed = true
+        c.want = .Some(why)
+    }
+    // The card must describe what would happen now. If its target moved or left, take it down.
+    if c.hands == .Asking && c.landing() != c.thought.place {
+        out.push(.Hide)
+        c.hands = .Free
+        c.since = now
+    }
+}
+
+priv fn Session.did(mut c: Session, now: u64, ok: bool, mut out: Vec<Effect>) {
+    c.hands = .Free
+    c.since = now
+    c.acted_at = now
+    let order = c.act_order
+    c.act_order = 0
+    if order != 0 { c.dirty = true; c.order_did(order, ok, mut out); return }
+    c.settling = ok
+    c.look(now, mut out)
+    if !ok { c.miss(.Missed, mut out) }
+}
+
+/// Runs whatever the current state allows next. Safe to call after any event.
+priv fn Session.advance(mut c: Session, now: u64, mut out: Vec<Effect>) {
+    if !c.on { return }
+    c.think(now, mut out)
+    // Thinking may start before the sentence is over. Until then nothing is shown and nothing is done.
+    if c.early { return }
+    // Text and drawings need no hands, so they also appear while something is being typed.
+    while !c.thought.queue.is_empty() && c.thought.queue[0].op.is_harmless() {
+        let around = c.around(c.thought.queue[0])
+        if around.is_none() && !(c.thought.queue[0].at is .Named { name } && name.is_empty()) && !(c.thought.queue[0].at is .Point { .. }) {
+            if c.screen.is_none() || c.settling { return }
+            c.miss(.Mismatch, mut out)
+            c.think(now, mut out)
+            return
+        }
+        c.tell(now, move around, mut out)
+    }
+    if c.hands != .Free || c.screen.is_none() { return }
+    if c.settling { c.run_timers(now, mut out); c.think(now, mut out); return }
+    if c.thought.queue.is_empty() {
+        if !c.thought.open && c.want.is_none() && !c.rest {
+            if c.thought.garbled { c.miss(.Mismatch, mut out); c.think(now, mut out); return }
+            // A plan that ran something needs a look at the result, unless the thinker was sure.
+            // After a press on a part, taking the part away is not yet what the person wanted.
+            let unanswered = c.pressed && !c.thought.ran && !c.thought.told
+            c.pressed = false
+            if (c.thought.ran && !c.thought.ending) || unanswered {
+                c.want = .Some(if c.has_new_choices() { .Appeared } else { .Used })
+                c.think(now, mut out)
+            } else { c.rest = true; out.push(.Rest { text: "" }) }
+        }
+        c.run_timers(now, mut out)
+        // An order that ended may want the thinker.
+        c.think(now, mut out)
+        return
+    }
+    if c.dirty { c.look(now, mut out); return }
+    let .Some(place) = c.landing() else {
+        // Right after an action the target may still be loading. Otherwise the plan is wrong.
+        if now >= c.since + SETTLE_MS || !c.thought.ran { c.miss(.Mismatch, mut out); c.think(now, mut out) }
+        return
+    }
+    let risk = c.risk()
+    if risk != .None && !c.thought.approved {
+        c.thought.place = .Some(place)
+        c.card += 1
+        c.hands = .Asking
+        c.since = now
+        let (name, to) = c.names()
+        let at = if c.ends() is .Some(e) { e.0.spot } else { Spot { x: 0, y: 0 } }
+        out.push(.Show { card: c.card, line: c.thought.queue[0].clone(), name: move name, to: move to, at })
+        return
+    }
+    // One yes for a place without a name counts for the rest of the session.
+    if risk == .Unnamed && c.thought.approved { c.areas.push((place.window, place.control)) }
+    let line = c.thought.queue.remove(0) catch { std.NotFound => return }
+    let approved = c.thought.approved
+    c.thought.approved = false
+    c.thought.place = .None
+    if line.op is .Order { .. } {
+        c.thought.ran = false
+        c.thought.told = true
+        c.start_order(now, move line, place, approved, mut out)
+        c.advance(now, mut out)
+        return
+    }
+    let .Some((from, to)) = c.ends_of(line.op, line.at) else { return }
+    c.renewed = false
+    c.thought.ran = true
+    if c.screen is .Some(s) {
+        c.before = s.print
+        c.knew = if line.op is .Type { .. } { s.choices() } else { Vec.new() }
+    }
+    c.start(now, move line, place, from.spot, to.spot, 0, mut out)
+}
+
+/// True if there is something new to click since the last text was typed.
+priv fn Session.has_new_choices(c: Session) -> bool {
+    if c.knew.is_empty() { return false }
+    let .Some(s) = c.screen else { return false }
+    for name in s.choices() {
+        let old = false
+        for k in c.knew { if k == name { old = true } }
+        if !old { return true }
+    }
+    false
+}
+
+/// The one place where input starts.
+fn Session.start(mut c: Session, now: u64, move line: Line, place: Place, from: Spot, to: Spot, order: u64, mut out: Vec<Effect>) {
+    c.act += 1
+    c.act_order = order
+    c.hands = .Acting
+    c.since = now
+    out.push(.Act { act: c.act, line: move line, place, from, to, order })
+}
+
+priv fn Session.tell(mut c: Session, now: u64, move around: Option<Control>, mut out: Vec<Effect>) {
+    let line = c.thought.queue.remove(0) catch { std.NotFound => return }
+    if !(line.op is .Erase { .. }) { c.thought.told = true }
+    if line.op is .EndOrder { name } { c.end_named(name, mut out) }
+    out.push(.Tell { line: move line, around: move around })
+}
+
+/// Asks the thinker if there is a reason to and a screen to show. The person's own words do not wait
+/// for the hands to finish.
+priv fn Session.think(mut c: Session, now: u64, mut out: Vec<Effect>) {
+    let .Some(why) = c.want else { return }
+    let .Some(s) = c.screen else { return }
+    if c.thought.open || !c.thought.queue.is_empty() { return }
+    if why != .Words && (c.hands != .Free || c.settling) { return }
+    c.thinks += 1
+    if c.thinks > MAX_THINKS { c.give_up("I keep going without an end, so I stopped.", mut out); return }
+    c.thought = Thought { open: true, heard: now, why, print: s.print, grid: s.grid.clone(), ..Thought.none() }
+    c.want = .None
+    c.request += 1
+    c.rest = false
+    out.push(.Think { request: c.request, why })
+}
+
+fn Session.look(mut c: Session, now: u64, mut out: Vec<Effect>) {
+    c.moves += 1
+    c.screen = .None
+    c.dirty = false
+    c.since = now
+    out.push(.Look { moves: c.moves, acted: c.acted_at != 0 && now < c.acted_at + CHANGE_MS })
+}

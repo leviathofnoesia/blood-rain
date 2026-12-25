@@ -1,0 +1,207 @@
+/// The ready-made parts, drawn with Blood's own `ui` package. `ui` wants the first thread of the
+/// program, and the session has another, so a slow drawing never holds up the hooks. Like the panel the parts are
+/// left out of all pictures, and they never take the keyboard.
+namespace blood_rain.win
+
+pub enum KitAsk {
+    /// `work` is the free part of the screen the person is on, in pixels, and `dpi` its scale.
+    /// `home` is the session's thread.
+    Put { part: blood_rain.Part, work: Rect, dpi: i32, home: u32 }
+    /// Takes one part away, or all of them for "".
+    Drop { id: str }
+}
+
+/// What the person did with a part.
+pub enum Pressed {
+    Ticked { id: str, item: u64, done: bool }
+    Chose { id: str, text: str }
+    Closed { id: str }
+    TimeUp { id: str }
+}
+
+/// The session's end: what is on the screen now.
+pub struct Kit { parts: Vec<blood_rain.Part> }
+
+pub fn Kit.new() -> Kit { Kit { parts: Vec.new() } }
+
+pub fn Kit.put(mut k: Kit, asks: std.sync.Channel<KitAsk>, part: blood_rain.Part) needs { Win32, Ui } {
+    let front = Win32.foreground()
+    let _ = asks.send(.Put { part: part.clone(), work: work_area(front), dpi: std.num.max(Ui.dpi(front), 96).to_i32(), home: Win32.thread_id() })
+    for i in 0..k.parts.len() { if k.parts[i].id == part.id { k.parts[i] = part.clone(); return } }
+    k.parts.push(part.clone())
+}
+
+/// Takes one part away, or all of them for "".
+pub fn Kit.drop(mut k: Kit, asks: std.sync.Channel<KitAsk>, id: str) {
+    let _ = asks.send(.Drop { id: id.clone() })
+    let keep: Vec<blood_rain.Part> = Vec.new()
+    if !id.is_empty() { for p in k.parts { if p.id != id { keep.push(p.clone()) } } }
+    k.parts = move keep
+}
+
+/// What the person did with a part, as a note for the story. A choice is given back as their words.
+pub fn Kit.did(mut k: Kit, asks: std.sync.Channel<KitAsk>, p: Pressed) -> (str, str) {
+    match p {
+        .Ticked { id, item, done } => {
+            for i in 0..k.parts.len() {
+                if k.parts[i].id != id { continue }
+                let .List { items } = k.parts[i].kind else { continue }
+                let list = items.clone()
+                if item >= list.len() { continue }
+                list[item].done = done
+                let text = list[item].text.clone()
+                k.parts[i].kind = .List { items: move list }
+                return ("The person ${if done { "ticked" } else { "unticked" }} ${std.json.encode(text)} in ${std.json.encode(id)}.", "")
+            }
+            ("", "")
+        }
+        .Chose { id, text } => { k.drop(asks, id); ("", text.clone()) }
+        .Closed { id } => { k.drop(asks, id); ("The person closed ${std.json.encode(id)}.", "") }
+        .TimeUp { id } => ("The timer ${std.json.encode(id)} is over.", "")
+    }
+}
+
+/// The parts on the screen, for the thinker.
+pub fn Kit.list(k: Kit) -> str {
+    let out = ""
+    for p in k.parts { out.push("- ${p.in_words()}\n") }
+    out
+}
+
+@derive(Copy, Eq) enum KitMsg { Tick { window: u64, item: u64 }, Pick { window: u64, item: u64 }, Close { window: u64 }, Second }
+
+/// `window` is unique per part. `ends` is when a timer is over, and `over` is set once that was reported.
+struct Card { window: u64, part: blood_rain.Part, ends: u64, over: bool }
+
+struct KitState { cards: Vec<Card>, made: u64, work: Rect, dpi: i32, home: u32, news: Vec<Pressed>, now: u64 }
+
+priv const PART_W: f32 = 340.0
+priv const ROW_H: f32 = 28.0
+priv const BUTTON_H: f32 = 40.0
+priv const EDGE_PT: f32 = 16.0
+priv const MOST_ROWS: u64 = 12
+
+/// Draws the parts until `asks` is closed.
+pub fn show_parts(asks: std.sync.Channel<KitAsk>, pressed: std.sync.Channel<Pressed>) needs { std.Unsafe, Win32, ui.WindowHost } {
+    let r = ui.app.Runner.open<u64, KitMsg>()
+    defer r.close()
+    r.set_quit_policy(.Explicit)
+    r.set_idle_wait_ms(30)
+    let none = Rect { left: 0, top: 0, right: 0, bottom: 0 }
+    let s = KitState { cards: Vec.new(), made: 1, work: none, dpi: 96, home: 0, news: Vec.new(), now: Win32.ticks() }
+    while !asks.is_closed() {
+        // `ui` draws a window again after a press, but it cannot know what came from the session.
+        while asks.try_recv() is .Ok(a) { s.take(a); r.invalidate_all() }
+        s.now = Win32.ticks()
+        s.time_up()
+        // The first window takes a third of a second, so a hidden one is always there.
+        let _ = r.next(mut s, |s, mut sh| s.windows(mut sh), |id, s, mut v| s.draw(id, mut v), |mut s, move m, mut _c| s.press(m))
+        if s.news.is_empty() { continue }
+        let news = std.mem.take(mut s.news)
+        for n in move news { let _ = pressed.send(move n) }
+        let _ = Win32.post(s.home, SAW, 0, 0)
+    }
+}
+
+fn KitState.take(mut s: KitState, a: KitAsk) {
+    match a {
+        .Put { part, work, dpi, home } => {
+            s.home = home
+            s.work = work
+            s.dpi = dpi
+            let ends = if part.kind is .Timer { seconds } { s.now + seconds * 1000 } else { 0 }
+            for i in 0..s.cards.len() { if s.cards[i].part.id == part.id { s.cards[i].part = part.clone(); s.cards[i].ends = ends; s.cards[i].over = false; return } }
+            s.made += 1
+            s.cards.push(Card { window: s.made, part: part.clone(), ends, over: false })
+        }
+        .Drop { id } => {
+            let keep: Vec<Card> = Vec.new()
+            for c in s.cards { if !id.is_empty() && c.part.id != id { keep.push(c.clone()) } }
+            s.cards = move keep
+        }
+    }
+}
+
+fn KitState.time_up(mut s: KitState) {
+    for i in 0..s.cards.len() {
+        if s.cards[i].ends == 0 || s.cards[i].over || s.now < s.cards[i].ends { continue }
+        s.cards[i].over = true
+        s.news.push(.TimeUp { id: s.cards[i].part.id.clone() })
+    }
+}
+
+fn KitState.press(mut s: KitState, m: KitMsg) {
+    let (window, item) = match m { .Tick { window, item } => (window, item), .Pick { window, item } => (window, item), .Close { window } => (window, 0u64), .Second => return }
+    for i in 0..s.cards.len() {
+        if s.cards[i].window != window { continue }
+        let part = s.cards[i].part.clone()
+        let id = part.id.clone()
+        if m is .Tick { .. } {
+            let .List { items } = part.kind else { return }
+            let list = items.clone()
+            list[item].done = !list[item].done
+            s.news.push(.Ticked { id, item, done: list[item].done })
+            s.cards[i].part.kind = .List { items: move list }
+            return
+        }
+        if m is .Pick { .. } { if part.kind is .Choices { items } { s.news.push(.Chose { id: id.clone(), text: items[item].clone() }) } } else { s.news.push(.Closed { id: id.clone() }) }
+        s.take(.Drop { id })
+        return
+    }
+}
+
+/// The title gets as many lines as it needs, because it may be the question. About 30 letters fit on one.
+fn Card.head(c: Card) -> f32 { 4.0 + 20.0 * std.num.min(c.part.title.len() / 30 + 1, 5).to_f32() }
+
+fn Card.height(c: Card) -> f32 {
+    let body = match c.part.kind {
+        .List { items } => std.num.min(items.len(), MOST_ROWS).to_f32() * ROW_H
+        .Choices { items } => std.num.min(items.len(), MOST_ROWS).to_f32() * (BUTTON_H + 8.0) - 8.0
+        .Timer { .. } => 48.0
+    }
+    EDGE_PT * 2.0 + c.head() + 10.0 + body
+}
+
+/// One window for each part, below each other at the right edge.
+fn KitState.windows(s: KitState, mut sh: ui.app.Shell<u64, KitMsg>) {
+    let far = ui.app.Point.new(-4000.0, -4000.0)
+    sh.window_with(1, "Blood Rain", ui.app.WindowSpec { kind: .OverlayHud { size: ui.app.Size.new(PART_W, 60.0), origin: .Some(far), visible: false }, screen_share_private: true })
+    let one = s.dpi.to_f32() / 96.0
+    let x = s.work.right.to_f32() / one - PART_W - EDGE_PT
+    let y = s.work.top.to_f32() / one + EDGE_PT
+    for c in s.cards {
+        let h = c.height()
+        sh.window_with(c.window, "Blood Rain", ui.app.WindowSpec { kind: .OverlayHud { size: ui.app.Size.new(PART_W, h), origin: .Some(ui.app.Point.new(x, y)) }, screen_share_private: true })
+        y += h + 12.0
+    }
+    // A little longer than the timer, so that the end is drawn too.
+    for c in s.cards { if s.now < c.ends + 1000 { sh.every("second", std.time.millis(250), .Second); return } }
+}
+
+fn KitState.draw(s: KitState, window: u64, mut v: ui.View<KitMsg>) {
+    for c in s.cards { if c.window == window { c.draw(s.now, mut v) } }
+}
+
+fn Card.draw(c: Card, now: u64, mut v: ui.View<KitMsg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(EDGE_PT), radius: 12.0, border_w: 1.0, border: .Some(t.border) })
+    let window = c.window
+    v.col("root", ui.Box { h: .Fill, gap: 10.0, style: root }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed(c.head()), gap: 8.0, align: .Start }) { mut v =>
+            v.text_box("title", c.part.title, .Fill, .Fill, v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) }))
+            ui.kit.button(mut v, "close", "Close", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .Close { window })
+        }
+        v.scroll("body", ui.Box { h: .Fill }) { mut v =>
+            match c.part.kind {
+                .List { items } => for i in 0..items.len() { ui.kit.checkbox(mut v, "i$i", items[i].text, if items[i].done { .Checked } else { .Unchecked }, .Tick { window, item: i }, .Dark) }
+                .Choices { items } => v.col("buttons", ui.Box { gap: 8.0 }) { mut v =>
+                    for i in 0..items.len() { ui.kit.button(mut v, "i$i", items[i], ui.kit.ButtonStyle { kind: .Secondary, size: .Lg, radius: 8.0, fill: true }, .Dark, .Pick { window, item: i }) }
+                }
+                .Timer { .. } => {
+                    let left = if c.ends > now { (c.ends - now + 999) / 1000 } else { 0 }
+                    v.text("left", if left == 0 { "Time is up" } else { "${left / 60}:${if left % 60 < 10 { "0" } else { "" }}${left % 60}" }, v.style(ui.Style { font: ui.Font.sized(34.0, ui.FACE_SEMIBOLD) }))
+                }
+            }
+        }
+    }
+}

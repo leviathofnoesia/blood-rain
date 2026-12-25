@@ -1,0 +1,77 @@
+/// The fast model: questions about pictures and words that have a few fixed answers. It is any service with TypeSafe's
+/// `/systemone`: Jev on the internet, or d1-2B on this PC (Saccade). It is always one model, never both.
+/// All that differs in how they are reached is in this file.
+namespace blood_rain.win
+
+/// The longest wait for a pick by name, and for an answer about a picture.
+const PICK_MS: i32 = 600
+const PICTURE_MS: i32 = 2000
+
+/// `near` is set for a model on this PC, and `wire` for one on the internet.
+pub struct Fast { m: Model, wire: Option<Wire>, near: Option<Near>, socket: std.sync.Atomic<u64> }
+
+/// `patience_ms` is the longest wait for one answer.
+pub fn Fast.open(m: Model, patience_ms: i32) -> Fast needs { Sockets, Http } {
+    // TypeSafe wants this header for pictures.
+    let k = Model { patience_ms, header: "TypeSafe-Danger-Zone-Images: true", ..m.clone() }
+    let near: Option<Near> = if m.url.is_empty() { .None } else { Near.new(k) }
+    let wire: Option<Wire> = if near.is_some() || m.url.is_empty() { .None } else { Wire.open(k) }
+    Fast { m: move k, wire: move wire, near: move near, socket: std.sync.Atomic.new(0) }
+}
+
+/// False if there is no fast model.
+pub fn Fast.is_set(f: Fast) -> bool { f.near.is_some() || f.wire.is_some() }
+
+pub fn Fast.warm(f: Fast) needs { Sockets, Http } {
+    if f.near is .Some(n) { n.warm(f.socket) }
+    if f.wire is .Some(w) { w.warm() }
+}
+
+pub fn Fast.close(f: Fast) needs { Sockets, Http } {
+    hang_up(f.socket)
+    if f.wire is .Some(w) { w.close() }
+}
+
+priv fn Fast.ask(f: Fast, kind: str, body: [u8]) -> Result<(u32, str), str> needs { Sockets, Http } {
+    if f.near is .Some(n) { return n.ask(f.socket, kind, body) }
+    if f.wire is .Some(w) { return w.ask(f.m, kind, body) }
+    .Err("cannot be reached")
+}
+
+/// Asks about a picture, called `screen`, with questions as a JSON object. `edge` is the longest its long side may be. Gives the answers, or what went wrong.
+pub fn Fast.about_picture(f: Fast, p: blood_rain.Picture, edge: u64, questions: str) -> (Option<std.json.Value>, str) needs { std.tasks.Tasks, std.Unsafe, Win32, Sockets, Http } {
+    if f.m.is_here() { return f.about_near_picture(p, edge, questions) }
+    let shot = photo(p.big_enough(), edge).0
+    let body = "{\"model\":${std.json.encode(f.m.name)},\"state\":{\"screen\":\"shot-1\"},\"assets\":{\"shot-1\":{\"type\":\"image\",\"format\":\"jpg\",\"data_base64\":\""
+    std.enc.push_base64(mut body, shot, shot.len(), .Standard)
+    body.push("\"}},\"questions\":$questions}")
+    let (a, trouble, _) = f.answers("application/json", std.bytes.of_str(body))
+    (a, trouble)
+}
+
+/// The model on this PC takes the picture as a link that holds it. Without anything else as the state, the picture is all it judges.
+priv fn Fast.about_near_picture(f: Fast, p: blood_rain.Picture, edge: u64, questions: str) -> (Option<std.json.Value>, str) needs { std.tasks.Tasks, Sockets, Http } {
+    let (w, h) = blood_rain.tiled(p.w, p.h, std.num.min(edge, std.num.max(p.w, p.h)))
+    let shot = if w == p.w && h == p.h { p.jpeg() } else { p.shrunk(w, h).jpeg() }
+    let body = "{\"model\":${std.json.encode(f.m.name)},\"state\":null,\"images\":[\"data:image/jpeg;base64,"
+    std.enc.push_base64(mut body, shot, shot.len(), .Standard)
+    body.push("\"],\"questions\":$questions}")
+    let (a, trouble, _) = f.answers("application/json", std.bytes.of_str(body))
+    (a, trouble)
+}
+
+/// The same without a picture. `state` is JSON. The last value is false if the model was too slow or out of reach.
+pub fn Fast.about_words(f: Fast, state: str, questions: str) -> (Option<std.json.Value>, str, bool) needs { Sockets, Http } {
+    f.answers("application/json", std.bytes.of_str("{\"model\":${std.json.encode(f.m.name)},\"state\":$state,\"questions\":$questions}"))
+}
+
+priv fn Fast.answers(f: Fast, kind: str, body: [u8]) -> (Option<std.json.Value>, str, bool) needs { Sockets, Http } {
+    let (status, text) = match f.ask(kind, body) {
+        .Ok(x) => move x
+        .Err(e) => return (.None, "The fast model $e.", false)
+    }
+    if status != 200 { return (.None, "The fast model said $status. ${complaint(text)}", true) }
+    let v = std.json.Value.parse(text) catch { std.json.Bad { .. } => return (.None, "The fast model sent an answer I do not understand.", true) }
+    let .Some(answers) = v.get_view("answers") else { return (.None, "The fast model sent no answers.", true) }
+    (.Some(answers.to_owned()), "", true)
+}

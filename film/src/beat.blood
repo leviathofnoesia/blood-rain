@@ -1,0 +1,103 @@
+/// The score of the second film, 150 beats a minute: a heart, then a drum, then a bell over a bass that growls.
+namespace blood_rain_film
+
+/// A hard kick: a sine that falls, driven until it bites.
+priv fn Tape.thump(mut tape: Tape, at: f64, loud: f64) {
+    tape.add(at, 0.36, 0.0) { t => loud * std.f64.tanh(2.6 * slide(230.0, 45.0, 30.0, t) * std.f64.exp(-7.0 * t)) * std.f64.min((0.36 - t) * 40.0, 1.0) }
+}
+
+/// A bass that bends down a little and growls. The kick pushes it away.
+priv fn Tape.growl(mut tape: Tape, at: f64, hz: f64, long: f64, loud: f64) {
+    tape.add(at, long, 0.0) { t =>
+        let v = slide(hz * 1.5, hz, 26.0, t) + 0.45 * tone(hz * 2.0, t) + 0.25 * tone(hz * 3.01, t)
+        loud * std.f64.tanh(3.2 * v) * std.f64.min(t * 200.0, 1.0) * std.f64.min((long - t) * 40.0, 1.0)
+    }
+}
+
+/// The bell of a cow: two square waves that do not fit each other.
+priv fn Tape.cow(mut tape: Tape, at: f64, hz: f64, loud: f64, pan: f64) {
+    tape.add(at, 0.34, pan) { t => loud * (std.f64.tanh(6.0 * tone(hz, t)) + 0.8 * std.f64.tanh(6.0 * tone(hz * 1.483, t))) * (0.35 * std.f64.exp(-6.0 * t) + 0.65 * std.f64.exp(-30.0 * t)) * std.f64.min(t * 900.0, 1.0) }
+}
+
+/// Half steps above E, eight for each bar. 99 is a rest.
+priv const TUNE: [u64; 32] = [0, 99, 0, 3, 99, 0, 7, 6, 0, 99, 0, 3, 99, 5, 3, 1, 0, 99, 0, 3, 99, 0, 7, 10, 8, 99, 7, 5, 3, 99, 1, 99]
+/// The roots under it, one for each bar of four beats: E, E, C, F.
+priv const ROOTS: [f64; 4] = [41.20, 41.20, 32.70, 43.65]
+
+/// Drum, bass and bell from beat `from` to beat `to`.
+priv fn Tape.riot(mut tape: Tape, from: u64, to: u64, high: bool) {
+    let b = TICK.to_f64()
+    for k in from..to {
+        let at = k.to_f64() * b
+        let root = ROOTS[((k - from) / 4) % 4]
+        tape.thump(at, 0.95)
+        if k % 2 == 1 { tape.slap(at, 0.85) }
+        if k % 4 == 3 { tape.thump(at + 0.75 * b, 0.7) }
+        for q in 0..4u64 { tape.click(at + q.to_f64() * b / 4.0, if q == 2 { 0.34 } else { 0.15 }, if q % 2 == 0 { 0.4 } else { -0.4 }) }
+        tape.growl(at + 0.25 * b, root, 0.30 * b, 0.34)
+        tape.growl(at + 0.5 * b, root, 0.46 * b, 0.42)
+        for h in 0..2u64 {
+            let step = TUNE[((k - from) * 2 + h) % 32]
+            if step == 99 { continue }
+            let hz = 659.25 * std.f64.pow(2.0, step.to_f64() / 12.0)
+            tape.cow(at + h.to_f64() * b / 2.0, hz, 0.15, if h == 0 { -0.25 } else { 0.25 })
+            if high { tape.bell(at + h.to_f64() * b / 2.0, hz * 2.0, 0.05, 0.6) }
+        }
+    }
+}
+
+priv fn on(beat: f32) -> f64 { (beat * TICK).to_f64() }
+
+/// The whole score. `clicks` are the real ones of the arena, as in `score`.
+pub fn hype_score(clicks: Vec<(f64, f64)>) -> Vec<u8> {
+    let n = (hype_seconds().to_f64() * RATE).to_u64()
+    let tape = Tape { left: Vec.filled<f64>(n, 0.0), right: Vec.filled<f64>(n, 0.0) }
+    let b = TICK.to_f64()
+    // 1922: a heart in an empty room.
+    tape.pad(0.0, on(PULSE), [41.20, 61.74, 82.41], 0.05)
+    for k in 0..4u64 { tape.heart((k * 4).to_f64() * b + 0.05, 0.75); tape.heart((k * 4 + 2).to_f64() * b + 0.05, 0.45) }
+    for k in 0..6u64 { tape.drip(1.1 + 0.93 * k.to_f64(), 620.0 + 200.0 * noise(k + 4), 0.16, 0.7 * noise(k + 9)) }
+    tape.rush(on(PULSE), 0.8)
+    // The drum comes in, and each new film rings.
+    tape.pad(on(PULSE), on(CLIMB) - on(PULSE), [41.20, 82.41, 123.47], 0.045)
+    for k in PULSE.to_u64()..48 {
+        let at = k.to_f64() * b
+        tape.thump(at, 0.8)
+        if k >= 28 && k % 2 == 1 { tape.slap(at, 0.5) }
+        if k >= 22 { for q in 0..4u64 { tape.click(at + q.to_f64() * b / 4.0, if q == 2 { 0.26 } else { 0.10 }, if q % 2 == 0 { 0.4 } else { -0.4 }) } }
+        if k >= 36 { tape.growl(at + 0.5 * b, 41.20, 0.44 * b, 0.30) }
+        if k >= 28 { let step = TUNE[(k - 28) * 2 % 32]; if step != 99 { tape.cow(at, 659.25 * std.f64.pow(2.0, step.to_f64() / 12.0), 0.08, 0.2) } }
+    }
+    for l in lines() { if l.red && l.from >= PULSE { tape.splat(on(l.from), 0.7); tape.bell(on(l.from), 659.25, 0.16, 0.0) } }
+    // The climb: hits that come closer, up to half a beat of nothing.
+    for i in 0..8u64 { tape.slap(on(48.0) + i.to_f64() * b / 2.0, 0.35 + 0.03 * i.to_f64()); tape.thump(on(48.0) + i.to_f64() * b / 2.0, 0.5) }
+    for i in 0..14u64 { tape.slap(on(CLIMB) + i.to_f64() * b / 4.0, 0.45 + 0.03 * i.to_f64()) }
+    tape.climb(on(48.0), 7.7 * b, 82.0, 990.0, 0.16)
+    tape.rush(on(DROP), 1.2)
+    tape.splat(on(DROP), 1.4)
+    tape.riot(DROP.to_u64(), HUSH.to_u64(), false)
+    // The hush. Every tick is a real click, until the clock hits 0. Then only the heart.
+    let first = 7.75f64
+    let wake = on(HUSH) + arena_take().wake.to_f64() - first
+    tape.splat(on(HUSH), 1.0)
+    tape.pad(on(HUSH), 12.0 * b + 0.1, [36.71, 55.0, 73.42, 103.83], 0.08)
+    tape.splat(wake, 0.7)
+    for k in 0..3u64 { tape.heart(wake + 0.5 + 0.8 * k.to_f64(), 0.7 + 0.15 * k.to_f64()) }
+    tape.climb(wake + 0.4, on(GAME_ON) - wake - 0.4, 55.0, 440.0, 0.15)
+    tape.rush(on(GAME_ON), 1.2)
+    tape.splat(on(GAME_ON), 1.5)
+    tape.riot(GAME_ON.to_u64(), LAST.to_u64(), true)
+    let begin = 0.0
+    for c in cuts() {
+        let long = c.beats.to_f64() * b
+        if c.file == "arena" { for (at, x) in clicks { let into = at - c.from.to_f64(); if into >= 0.0 && into < long { tape.drip(begin + into, 980.0, if begin < on(GAME_ON) - 0.01 { 0.16 } else { 0.20 }, (x - 0.5) * 1.6) } } }
+        begin += long
+    }
+    tape.splat(on(LAST), 1.5)
+    tape.thump(on(LAST), 1.0)
+    tape.pad(on(LAST), 4.6, [41.20, 82.41, 123.47, 164.81, 246.94], 0.07)
+    for k in 0..4u64 { tape.heart(on(LAST) + 0.8 + 0.9 * k.to_f64(), 0.75 - 0.12 * k.to_f64()) }
+    room(mut tape.left, [1687, 2203, 3011, 3907])
+    room(mut tape.right, [1801, 2333, 2903, 4099])
+    wav(tape)
+}

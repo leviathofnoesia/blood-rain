@@ -1,0 +1,58 @@
+/// Arabic letters look different at the start, in the middle and at the end of a word. Unicode has a place for each of
+/// these shapes, so the text can be rewritten before the font is asked.
+namespace blood_rain.letters
+
+/// How many shapes the letters from U+0621 and from U+0641 have. 4 joins both sides, 2 only the one before it.
+priv const FIRST: [u32; 26] = [1, 2, 2, 2, 2, 4, 2, 4, 2, 4, 4, 4, 4, 4, 2, 2, 2, 2, 4, 4, 4, 4, 4, 4, 4, 4]
+priv const SECOND: [u32; 10] = [4, 4, 4, 4, 4, 4, 4, 2, 2, 4]
+/// Letters of Persian and Urdu: the letter, where its shapes start, and how many.
+priv const MORE: [(u32, u32, u32); 13] = [(0x679, 0xFB66, 4), (0x67E, 0xFB56, 4), (0x686, 0xFB7A, 4), (0x688, 0xFB88, 2), (0x691, 0xFB8C, 2), (0x698, 0xFB8A, 2), (0x6A9, 0xFB8E, 4), (0x6AF, 0xFB92, 4), (0x6BA, 0xFB9E, 2), (0x6BE, 0xFBAA, 4), (0x6C1, 0xFBA6, 4), (0x6CC, 0xFBFC, 4), (0x6D2, 0xFBAE, 2)]
+
+/// Where the shapes of a letter start, and how many it has. 0 shapes for everything else.
+priv fn shapes(c: u32) -> (u32, u32) {
+    if c >= 0x621 && c < 0x63B {
+        let at: u32 = 0xFE80
+        for i in 0..(c - 0x621).to_u64() { at += FIRST[i] }
+        return (at, FIRST[(c - 0x621).to_u64()])
+    }
+    if c >= 0x641 && c < 0x64B {
+        let at: u32 = 0xFED1
+        for i in 0..(c - 0x641).to_u64() { at += SECOND[i] }
+        return (at, SECOND[(c - 0x641).to_u64()])
+    }
+    for (letter, at, n) in MORE { if letter == c { return (at, n) } }
+    (c, 0)
+}
+
+/// Signs above and below a letter do not come between it and the next one.
+pub fn is_arabic_sign(c: u32) -> bool { (c >= 0x64B && c <= 0x65F) || c == 0x670 || (c >= 0x6D6 && c <= 0x6DC) }
+
+/// Gives each Arabic letter the shape it has next to its neighbours.
+pub fn joined(text: Vec<u32>) -> Vec<u32> {
+    let any = false
+    for c in text { if c >= 0x621 && c <= 0x6D2 { any = true; break } }
+    if !any { return text.clone() }
+    let out: Vec<u32> = Vec.with_capacity(text.len())
+    // True if the letter before reaches out to this one. U+0640 is a stroke that only joins.
+    let held = false
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text[i]
+        i += 1
+        if is_arabic_sign(c) { out.push(c); continue }
+        let (at, n) = shapes(c)
+        if n == 0 { held = c == 0x640; out.push(c); continue }
+        // Lam and alef are written as one.
+        if c == 0x644 && i < text.len() {
+            let pair: u32 = match text[i] { 0x622 => 0xFEF5, 0x623 => 0xFEF7, 0x625 => 0xFEF9, 0x627 => 0xFEFB, _ => 0 }
+            if pair != 0 { out.push(pair + if held { 1u32 } else { 0 }); held = false; i += 1; continue }
+        }
+        let k = i
+        while k < text.len() && is_arabic_sign(text[k]) { k += 1 }
+        let next = n == 4 && k < text.len() && (text[k] == 0x640 || shapes(text[k]).1 > 1)
+        // In this order: alone, at the end, at the start, in the middle.
+        out.push(at + (if held && n > 1 { 1u32 } else { 0 }) + (if next { 2u32 } else { 0 }))
+        held = next
+    }
+    out
+}

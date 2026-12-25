@@ -1,0 +1,13 @@
+<!doctype html><html><head><meta charset=utf8><title>BR test arena</title><style>
+body{margin:0;background:#0b0506;color:#f6eeee;font:700 20px "Segoe UI Variable Display","Segoe UI";overflow:hidden;user-select:none;font-variant-numeric:tabular-nums}
+canvas{position:fixed;inset:0;width:100vw;height:100vh}#hud>*{position:fixed;transition:opacity .4s}
+#test{display:flex;gap:32px;font-weight:400;left:calc(50vw - 320px);top:calc(50vh - 366px)}
+.play{opacity:0}.on .play{opacity:1}.on #test{opacity:0}
+#hits{left:40px;top:18px;font-size:92px;line-height:1;letter-spacing:-.04em}#hits small{font-size:26px;letter-spacing:0;font-weight:600;color:#b9a5a8;margin-left:10px}
+#pace{left:44px;top:114px;color:#b9a5a8;font-weight:600}#clock{right:40px;top:18px;font-size:92px;line-height:1;letter-spacing:-.04em}
+#life{right:42px;top:118px;display:flex;gap:6px}#life i{width:26px;height:12px;border-radius:3px;background:#f6eeee;transition:background .15s}#life i.off{background:#3b2226}
+#wave{left:0;right:0;bottom:34px;text-align:center;font-size:46px;letter-spacing:-.02em}#end{inset:0;display:none;place-content:center;text-align:center;font-size:150px;line-height:1;letter-spacing:-.04em;background:#0b0506b0}#end p{font-size:34px;letter-spacing:0;font-weight:600;margin:24px 0 0;color:#d8c8ca}
+</style></head><body><canvas id=scene></canvas><div id=hud>
+<div id=test><span>Clicks <b id=n>0</b></span><span>Average <b id=a>-</b></span><span>Left <b id=s></b></span></div>
+<div id=hits class=play></div><div id=pace class=play></div><div id=clock class=play></div><div id=life class=play></div><div id=wave class=play></div><div id=end></div></div>
+<script>const Q=new URLSearchParams(location.search),SHOTS=+Q.get('shots')||0</script><script src=arena_gl.js></script><script src=arena.js></script></body></html>

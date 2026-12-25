@@ -1,0 +1,95 @@
+/// The panel at the top of the screen: what is going on, short texts, and the box to type in.
+/// Sizes are in pixels of a normal screen and grow with its scale.
+namespace blood_rain.win
+
+priv const WIDE: i32 = 480
+priv const PAD: i32 = 12
+priv const GAP: i32 = 10
+
+/// Brings the panel up to date. Cheap when nothing changed, so call it on every pass.
+pub fn Overlay.draw(mut o: Overlay) needs { std.sys.Fs, Win32, Gdi, Paint, Ui } {
+    if o.until != 0 && Win32.ticks() >= o.until { o.text = ""; o.until = 0 }
+    let work = work_area(if o.typing { o.back } else { Win32.foreground() })
+    let now = "${o.live} ${o.ears} ${o.typing} ${work.left} ${work.top} ${work.right} ${o.status} ${o.text}"
+    if now == o.seen { return }
+    o.seen = move now
+    o.spots.clear()
+    if !o.live { let _ = Ui.show(o.panel, 0); return }
+
+    let dpi = std.num.max(Ui.dpi(o.panel), 96).to_i32()
+    let (pad, gap) = (PAD * dpi / 96, GAP * dpi / 96)
+    let (body, strong, small) = (font(16 * dpi / 96, false), font(14 * dpi / 96, true), font(12 * dpi / 96, false))
+    let most = WIDE * dpi / 96 - pad * 2
+    let (sw, sh) = o.letters.measure(o.status, strong, most - 90 * dpi / 96)
+    let (bw, bh) = o.letters.measure("Stop", small, most)
+    let button = bw + gap * 2
+    let drop = 10 * dpi / 96
+    let (tw, th) = o.letters.measure(o.text, body, most)
+    let top_row = drop + gap + sw + gap * 2 + button
+    let inner = if o.typing { most } else { std.num.max(top_row, tw) }
+    let field = 34 * dpi / 96
+    let row = std.num.max(sh, bh + gap)
+    let h = pad * 2 + row + (if o.text.is_empty() { 0 } else { gap + th }) + (if o.typing { gap * 2 + field * 2 } else { 0 })
+    let w = inner + pad * 2
+    let c = Canvas.new(w, h)
+    c.fill(Rect { left: 0, top: 0, right: w, bottom: h }, 14 * dpi / 96, DARK)
+    c.outline(Rect { left: 1, top: 1, right: w - 1, bottom: h - 1 }, 14 * dpi / 96, LINE, 1.0)
+    // Red while the microphone is open, so that nobody has to guess.
+    c.fill(Rect { left: pad, top: pad + (row - drop) / 2, right: pad + drop, bottom: pad + (row + drop) / 2 }, drop / 2, if o.ears { RED } else { SOFT })
+    o.letters.write(mut c.sheet, o.status, strong, pad + drop + gap, pad + (row - sh) / 2, sw, WHITE)
+    let stop = Rect { left: w - pad - button, top: pad, right: w - pad, bottom: pad + row }
+    c.fill(stop, 8 * dpi / 96, KEY)
+    o.letters.write(mut c.sheet, "Stop", small, stop.left + gap, stop.top + (row - bh) / 2, bw, WHITE)
+    o.spots.push(Spot2 { button: .Stop, r: stop })
+    let y = pad + row
+    if !o.text.is_empty() {
+        o.letters.write(mut c.sheet, o.text, body, pad, y + gap, inner, WHITE)
+        y += gap + th
+    }
+    let at = Point { x: work.left + (work.right - work.left - w) / 2, y: work.top + 10 * dpi / 96 }
+    let edit_at = Rect { left: 0, top: 0, right: 0, bottom: 0 }
+    if o.typing {
+        y += gap
+        c.fill(Rect { left: pad, top: y, right: w - pad, bottom: y + field }, 8 * dpi / 96, WHITE)
+        let line = 22 * dpi / 96
+        edit_at = Rect { left: at.x + pad + gap, top: at.y + y + (field - line) / 2, right: at.x + w - pad - gap, bottom: at.y + y + (field + line) / 2 }
+        y += field + gap
+        let x = pad
+        for l in [(Button.Send, "Send", "Enter"), (Button.Talk, if o.ears { "Mute" } else { "Talk" }, "Ctrl+T"), (Button.Close, "Close", "Esc"), (Button.Quit, "Quit", "Ctrl+Q")] {
+            let (which, name, key) = l
+            let (nw, nh) = o.letters.measure(name, strong, most)
+            let (kw, kh) = o.letters.measure(key, small, most)
+            let r = Rect { left: x, top: y, right: x + nw + kw + gap * 2 + 4, bottom: y + field }
+            c.fill(r, 8 * dpi / 96, if which == .Send { RED } else { KEY })
+            o.letters.write(mut c.sheet, name, strong, r.left + gap, r.top + (field - nh) / 2, nw, WHITE)
+            o.letters.write(mut c.sheet, key, small, r.left + gap + nw + 4, r.top + (field - kh) / 2, kw, if which == .Send { WHITE } else { SOFT })
+            o.spots.push(Spot2 { button: which, r })
+            x = r.right + gap * 2 / 3
+        }
+    }
+    c.show(o.panel, at.x, at.y)
+    o.corner = at
+    let _ = Ui.style(o.panel, -20, (LAYERED - 0x20).to_u64())
+    let _ = Ui.place(o.panel, -1, 0, 0, 0, 0, 0x53)
+    if o.typing {
+        let face = Paint.box_font(-16 * dpi / 96, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, std.sys.utf8_to_utf16_nul("Segoe UI"))
+        // The old font goes only after the box has the new one.
+        let old = Ui.set(o.edit, 0x31, 0, 0)
+        let _ = Ui.set(o.edit, 0x30, face, 1)
+        if old != 0 { let _ = Gdi.delete(old.to_u64()) }
+        let _ = Ui.place(o.edit, -1, edit_at.left, edit_at.top, edit_at.right - edit_at.left, edit_at.bottom - edit_at.top, 0x40)
+        let _ = Ui.front(o.edit)
+    }
+}
+
+/// The screen a window is on, without the taskbar.
+fn work_area(hwnd: u64) -> Rect needs { Ui } { area_of(Ui.monitor(hwnd, 1)) }
+
+priv fn work_at(r: Rect) -> Rect needs { Ui } { area_of(Ui.monitor_at(pack(blood_rain.Spot { x: r.left + (r.right - r.left) / 2, y: r.top + (r.bottom - r.top) / 2 }), 2)) }
+
+priv fn area_of(monitor: u64) -> Rect needs { Ui } {
+    let none = Rect { left: 0, top: 0, right: 0, bottom: 0 }
+    let info = Monitor { size: 40, all: none, work: none, flags: 0 }
+    let _ = Ui.monitor_info(monitor, mut info)
+    info.work
+}

@@ -1,0 +1,111 @@
+/// How the session gives way: to new words, to the person's hand, to a no, and when it is stuck.
+namespace blood_rain
+
+fn Session.expire(mut c: Session, now: u64, mut out: Vec<Effect>) {
+    if c.thought.open && now >= c.thought.heard + BRAIN_MS { c.give_up("The model did not answer.", mut out); return }
+    match c.hands {
+        .Yours => if now >= c.since + QUIET_MS {
+            c.hands = .Free
+            if c.unfinished { c.want = .Some(.Resumed); c.rest = false }
+            c.unfinished = false
+            c.look(now, mut out)
+        }
+        .Asking => if now >= c.since + APPROVE_MS { c.refuse("Nobody said yes to that, so it did not run.", "Not done. Nobody said yes.", mut out) }
+        .Acting => if now >= c.since + ACT_MS {
+            out.push(.Halt)
+            c.hands = .Free
+            if c.act_order != 0 {
+                for o in c.orders { if o.id == c.act_order { out.push(.Note { text: "The standing order \"${o.order.name}\" ended, because its input got stuck." }) } }
+                c.end_orders(c.act_order, mut out)
+            }
+            c.give_up("The last action got stuck.", mut out)
+            c.look(now, mut out)
+        }
+        .Free => {
+            if c.screen.is_none() { if !c.rest && now >= c.since + SEE_MS { c.give_up("I cannot see the screen.", mut out) } }
+            else if c.settling { if now >= c.since + CHANGE_MS { c.settling = false; if c.thought.queue.is_empty() || !c.thought.ran { c.miss(.NoChange, mut out) } } }
+            // The sentence never ended.
+            else if c.early { if now >= c.since + APPROVE_MS { c.early = false; c.drop_thought(mut out); c.rest = true; out.push(.Rest { text: "" }) } }
+            else if !c.thought.queue.is_empty() && now >= c.since + SETTLE_MS { c.miss(.Mismatch, mut out) }
+        }
+    }
+}
+
+fn Session.words(mut c: Session, now: u64, early: bool, same: bool, typed: bool, mut out: Vec<Effect>) {
+    if typed && c.hands == .Yours { c.hands = .Free; c.look(now, mut out) }
+    c.thinks = 0
+    c.misses = 0
+    // What we started to think about was the whole sentence after all. Go on with it.
+    if same && c.early { c.early = false; c.since = now; return }
+    c.unfinished = false
+    c.drop_thought(mut out)
+    if c.hands == .Asking { c.hands = .Free; c.since = now; out.push(.Hide) }
+    c.early = early
+    c.rest = false
+    c.want = .Some(.Words)
+    if c.hands != .Free { return }
+    if c.screen.is_none() { c.look(now, mut out) } else if early { c.since = now }
+}
+
+fn Session.touch(mut c: Session, now: u64, mut out: Vec<Effect>) {
+    if c.hands != .Yours {
+        if !c.rest { c.unfinished = true }
+        if c.hands == .Acting { out.push(.Halt) }
+        if c.hands == .Asking { out.push(.Hide) }
+        // What was planned was for the screen as it was. What the person just said still counts.
+        if !(c.thought.open && c.thought.why == .Words && c.thought.queue.is_empty() && !c.thought.ran) { c.drop_thought(mut out) }
+        c.settling = false
+        c.hands = .Yours
+    }
+    c.since = now
+}
+
+/// Hands off, and forget everything, standing orders too.
+fn Session.quiet(mut c: Session, mut out: Vec<Effect>) {
+    if c.hands == .Acting { out.push(.Halt) }
+    if c.hands == .Asking { out.push(.Hide) }
+    c.hands = .Free
+    c.settling = false
+    c.unfinished = false
+    c.early = false
+    c.drop_thought(mut out)
+    c.end_orders(0, mut out)
+    c.rest = true
+    out.push(.Rest { text: "Stopped" })
+}
+
+fn Session.drop_thought(mut c: Session, mut out: Vec<Effect>) {
+    if c.thought.open { out.push(.Cancel { request: c.request }) }
+    c.thought = Thought.none()
+    c.want = .None
+    c.knew.clear()
+    c.renewed = false
+}
+
+/// Throws the plan away and asks again. Gives up after `MAX_MISSES` without progress.
+fn Session.miss(mut c: Session, why: Why, mut out: Vec<Effect>) {
+    if why == .Mismatch && !c.thought.queue.is_empty() { out.push(.Note { text: "This did not run, because its target is not there, is there twice, or has moved: ${c.thought.queue[0].in_words(.None)}" }) }
+    c.drop_thought(mut out)
+    c.misses += 1
+    if c.misses >= MAX_MISSES { c.give_up("I got stuck.", mut out) } else { c.want = .Some(why); c.rest = false }
+}
+
+/// A no ends the plan, but the session and its orders go on.
+fn Session.refuse(mut c: Session, note: str, text: str, mut out: Vec<Effect>) {
+    out.push(.Hide)
+    c.hands = .Free
+    c.drop_thought(mut out)
+    c.rest = true
+    out.push(.Note { text: note.clone() })
+    out.push(.Rest { text: text.clone() })
+}
+
+fn Session.give_up(mut c: Session, text: str, mut out: Vec<Effect>) {
+    c.early = false
+    c.drop_thought(mut out)
+    c.settling = false
+    c.rest = true
+    if c.hands == .Asking { c.hands = .Free; out.push(.Hide) }
+    out.push(.Note { text: "It stopped here: $text" })
+    out.push(.Rest { text: text.clone() })
+}

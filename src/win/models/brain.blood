@@ -1,0 +1,296 @@
+/// Asks the model for lines on threads of its own, and hands each one over as soon as it is written.
+namespace blood_rain.win
+
+/// `story` is what `Story.prompt` made. `picture` is what the model sees. `desk` is a JPEG, or empty.
+/// `question` is for the fast model, which goes first. `first` if the person just said something, and is waiting.
+pub struct Job { request: u64, question: blood_rain.Question, story: str, picture: blood_rain.Picture, desk: Vec<u8>, view: blood_rain.View, counts: bool, first: bool }
+
+priv const COUNT_HELP: str = "Models miscount. Use count on one of the things. Only if the number itself is written on the screen, say it again."
+
+/// `Warm` connects ahead of time, because a person who starts to write or speak will ask soon.
+pub enum Call { Warm, Think { job: Job } }
+
+/// `counts` if the person wants a number and the model has not been told yet to let the computer count.
+priv fn read_call(job: Job, name: str, args: str) -> blood_rain.Written {
+    if job.counts && name == "say" { return .Bad { why: COUNT_HELP } }
+    blood_rain.read_tool(name, args, job.view, job.picture)
+}
+
+/// True if this answer needs the computer to count.
+pub fn needs_count(words: str, story: blood_rain.Story) -> bool { std.text.lower(words).contains("how many") && !story.told(COUNT_HELP) }
+
+/// `trouble` says in plain words why the model could not answer. Empty when all is well.
+pub struct Heard { event: blood_rain.Event, trouble: str }
+
+/// Takes jobs until `jobs` closes. Run a few: after a correction the old call may still be waiting
+/// for the network, and the new one must not wait behind it. `wanted` is the only request that still matters.
+pub fn think(m: Model, fast: Model, jobs: std.sync.Channel<Call>, heard: std.sync.Channel<Heard>, wanted: std.sync.Atomic<u64>, home: u32) needs { std.tasks.Tasks, std.Unsafe, Win32, Sockets, Http } {
+    let .Some(wire) = Wire.open(m) else { return }
+    let quick = Fast.open(fast, PICK_MS)
+    quick.warm()
+    wire.warm()
+    loop {
+        let call = jobs.recv() catch { std.sync.ChannelClosed { .. } => break }
+        let .Think { job } = move call else {
+            quick.warm()
+            wire.warm()
+            continue
+        }
+        if wanted.load(.Acquire) != job.request { continue }
+        let begun: Result<(u64, u32), Heard> = .Ok((0, 0))
+        if quick.is_set() && !job.question.asks.is_empty() {
+            // The person waits for the first step, so there the brain starts at the same time. Its answer is
+            // not even read before the fast model has passed, so one screen never gets two answers.
+            let picked = false
+            if job.first {
+                scope {
+                    let looking = fork { glance(quick, job, heard, home) }
+                    begun = begin(m, wire, job, heard, wanted, home)
+                    picked = std.tasks.Task.join_ok(move looking)
+                }
+            } else {
+                picked = glance(quick, job, heard, home)
+                if !picked && wanted.load(.Acquire) == job.request { begun = begin(m, wire, job, heard, wanted, home) }
+            }
+            if picked || wanted.load(.Acquire) != job.request {
+                if begun is .Ok(x) { if x.0 != 0 { drop_call(x.0) } }
+                continue
+            }
+        } else { begun = begin(m, wire, job, heard, wanted, home) }
+        let end = match move begun {
+            .Ok(x) => answer(x.0, x.1, job, heard, wanted, home)
+            .Err(e) => move e
+        }
+        let _ = heard.send(move end)
+        let _ = Win32.post(home, SAW, 0, 0)
+    }
+    quick.close()
+    wire.close()
+}
+
+/// Asks the fast model. True if it picked a click, so the brain is not needed for this screen.
+priv fn glance(fast: Fast, job: Job, heard: std.sync.Channel<Heard>, home: u32) -> bool needs { Win32, Sockets, Http } {
+    let (answers, trouble, reached) = fast.about_words(job.question.state, job.question.asks)
+    let .Some(a) = answers else {
+        // Slow or out of reach. The brain can do the work alone.
+        if !reached { return false }
+        let _ = heard.send(Heard { event: .Tick, trouble })
+        let _ = Win32.post(home, SAW, 0, 0)
+        return false
+    }
+    let .Some(name) = job.question.pick(a) else { return false }
+    let plan = blood_rain.one_click(job.request, job.request * 1000, name)
+    for e in move plan { let _ = heard.send(Heard { event: move e, trouble: "" }) }
+    let _ = Win32.post(home, SAW, 0, 0)
+    true
+}
+
+priv fn broke(request: u64, why: str) -> Heard { Heard { event: .Broke { request }, trouble: why.clone() } }
+
+/// A busy server gets this many tries, this far apart. The controller gives up on its own if that takes too long.
+priv const MAX_TRIES: u64 = 6
+priv const BUSY_MS: u32 = 2000
+
+/// Sends the question and waits for the first byte of the answer.
+priv fn begin(m: Model, wire: Wire, job: Job, heard: std.sync.Channel<Heard>, wanted: std.sync.Atomic<u64>, home: u32) -> Result<(u64, u32), Heard> needs { std.tasks.Tasks, std.Unsafe, Win32, Http } {
+    let request = job.request
+    let body = body_of(m, job)
+    let (call, status) = (0u64, 0u32)
+    let tries: u64 = 0
+    loop {
+        match wire.post(m, std.bytes.of_str(body)) {
+            .Ok(x) => { call = x.0; status = x.1 }
+            .Err(code) => return .Err(broke(request, "The model server cannot be reached (Windows error $code)."))
+        }
+        tries += 1
+        if (status != 429 && status != 503) || tries == MAX_TRIES { break }
+        drop_call(call)
+        if tries == 1 { let _ = heard.send(Heard { event: .Tick, trouble: "The model server is busy. I try again." }); let _ = Win32.post(home, SAW, 0, 0) }
+        Win32.sleep(BUSY_MS)
+        if wanted.load(.Acquire) != request { return .Err(broke(request, "")) }
+    }
+    .Ok((call, status))
+}
+
+/// Reads the answer and hands over each line as soon as it is complete.
+priv fn answer(call: u64, status: u32, job: Job, heard: std.sync.Channel<Heard>, wanted: std.sync.Atomic<u64>, home: u32) -> Heard needs { Win32, Http } {
+    let request = job.request
+    defer drop_call(call)
+    let raw = std.bytes.Bytes.new()
+    let names: Vec<str> = Vec.new()
+    let args: Vec<str> = Vec.new()
+    let sent: Vec<bool> = Vec.new()
+    let count: u64 = 0
+    let next: u64 = 0
+    loop {
+        let .Some(piece) = next_piece(call) else { return broke(request, "The connection to the model broke.") }
+        if wanted.load(.Acquire) != request { return broke(request, "") }
+        let last = piece.is_empty()
+        raw.push_bytes(piece)
+        if status != 200 {
+            if last || raw.len() > 4000 { return broke(request, "The model server said $status. ${complaint(raw.to_str() ?? "")}") }
+            continue
+        }
+        // Only whole lines are decoded, so a letter cut in half by the network is safe.
+        let text = if last { raw.to_str() ?? "" } else { whole_lines(mut raw) }
+        for row in text.split("\n") {
+            if !row.starts_with("data:") { continue }
+            let data = std.text.trim(row[5..row.len()])
+            if data == "[DONE]" { last = true; break }
+            let v = std.json.Value.parse(data) catch { std.json.Bad { .. } => continue }
+            if v.get_view("error") is .Some(_) { return broke(request, "The model stopped. ${complaint(data)}") }
+            gather(v, mut names, mut args, mut sent)
+        }
+        // Each call runs in order as soon as its arguments are complete, before the reply ends.
+        while next < names.len() && !sent[next] && names[next].len() > 0 {
+            if !complete(args[next]) { break }
+            sent[next] = true
+            let w = read_call(job, names[next], args[next])
+            match move w {
+                .Rest => return Heard { event: .PlanEnd { request, rest: true }, trouble: "" }
+                .Bad { why } => return Heard { event: .Garbled { request, call: "${names[next]} ${args[next]}. $why" }, trouble: "" }
+                .Do { op, at, careful } => {
+                    count += 1
+                    let _ = heard.send(Heard { event: .Planned { request, line: blood_rain.Line { n: request * 1000 + count, op: move op, at: move at, careful } }, trouble: "" })
+                    let _ = Win32.post(home, SAW, 0, 0)
+                }
+            }
+            next += 1
+        }
+        if last {
+            while next < names.len() {
+                if !sent[next] && (names[next].len() > 0 || args[next].len() > 0) {
+                    sent[next] = true
+                    let w = read_call(job, names[next], args[next])
+                    match move w {
+                        .Rest => return Heard { event: .PlanEnd { request, rest: true }, trouble: "" }
+                        .Bad { why } => return Heard { event: .Garbled { request, call: "${names[next]} ${args[next]}. $why" }, trouble: "" }
+                        .Do { op, at, careful } => {
+                            count += 1
+                            let _ = heard.send(Heard { event: .Planned { request, line: blood_rain.Line { n: request * 1000 + count, op: move op, at: move at, careful } }, trouble: "" })
+                            let _ = Win32.post(home, SAW, 0, 0)
+                        }
+                    }
+                }
+                next += 1
+            }
+            return Heard { event: .PlanEnd { request, rest: false }, trouble: "" }
+        }
+    }
+}
+
+fn drop_call(call: u64) needs { Http } { let _ = Http.shut(call) }
+
+priv fn whole_lines(mut raw: std.bytes.Bytes) -> str {
+    let end: u64 = 0
+    let all = raw.view_of()
+    for i in 0..all.len { if all[i] == 10 { end = i + 1 } }
+    let text = std.text.from_utf8_lossy(all[0..end])
+    let rest = all[end..all.len].to_vec()
+    raw.clear()
+    raw.push_bytes(rest)
+    text
+}
+
+/// Adds the streamed tool-call pieces in one SSE message to slots by call index.
+/// Hidden thinking and plain text arrive in other fields and are ignored.
+priv fn gather(v: std.json.Value, mut names: Vec<str>, mut args: Vec<str>, mut sent: Vec<bool>) {
+    let .Some(choices) = v.get_view("choices") else { return }
+    let .Some(first) = choices.at_view(0) else { return }
+    let .Some(delta) = first.get_view("delta") else { return }
+    let .Some(calls) = delta.get_view("tool_calls") else { return }
+    for i in 0..calls.len() {
+        let .Some(call) = calls.at_view(i) else { continue }
+        let raw = if call.get_view("index") is .Some(x) { x.as_i64() ?? 0 } else { i.to_i64() }
+        if raw < 0 || raw >= 128 { continue }
+        let idx = raw.to_u64()
+        while names.len() <= idx {
+            names.push("")
+            args.push("")
+            sent.push(false)
+        }
+        if sent[idx] { continue }
+        let .Some(function) = call.get_view("function") else { continue }
+        if function.get_view("name") is .Some(n) {
+            if n.as_str() is .Some(piece) { names[idx] = "${names[idx]}$piece" }
+        }
+        if function.get_view("arguments") is .Some(a) {
+            if a.as_str() is .Some(piece) { args[idx] = "${args[idx]}$piece" }
+        }
+    }
+}
+
+/// True once the streamed arguments form a complete JSON object.
+priv fn complete(text: str) -> bool {
+    let t = std.text.trim(text)
+    if t.len() < 2 { return false }
+    if !t.starts_with("{") || !t.ends_with("}") { return false }
+    let parsed = std.json.Value.parse(t) catch { std.json.Bad { .. } => return false }
+    let _ = parsed
+    true
+}
+
+/// Checks that the model server takes our action tools and answers with a tool call.
+/// Returns "" when it does, or what is wrong.
+pub fn check_tools(m: Model) -> str needs { Http } {
+    let .Some(wire) = Wire.open(m) else { return "The model server cannot be reached." }
+    let got = wire.ask(m, "application/json", std.bytes.of_str(probe_body(m)))
+    wire.close()
+    let (status, text) = match move got { .Ok(x) => move x, .Err(e) => return "The model server $e." }
+    if status != 200 { return "The model server refused the action tools ($status). ${complaint(text)}" }
+    let v = std.json.Value.parse(text) catch { std.json.Bad { .. } => return "The model server sent an answer I do not understand during the tool check." }
+    if got_tool_call(v) { return "" }
+    "The model did not answer the tool check with a tool call. Blood Rain needs a model that supports tool calls."
+}
+
+priv fn got_tool_call(v: std.json.Value) -> bool {
+    let .Some(choices) = v.get_view("choices") else { return false }
+    let .Some(first) = choices.at_view(0) else { return false }
+    let .Some(message) = first.get_view("message") else { return false }
+    let .Some(calls) = message.get_view("tool_calls") else { return false }
+    if calls.len() == 0 { return false }
+    let .Some(call) = calls.at_view(0) else { return false }
+    let .Some(function) = call.get_view("function") else { return false }
+    let .Some(name) = function.get_view("name") else { return false }
+    if name.as_str() is .Some(s) { !s.is_empty() } else { false }
+}
+
+/// The server's own words, cut short.
+fn complaint(text: str) -> str {
+    let v = std.json.Value.parse(text) catch { std.json.Bad { .. } => return "" }
+    let .Some(e) = v.get_view("error") else { return "" }
+    let words = if e.as_str() is .Some(s) { s } else if e.get_view("message") is .Some(m) { m.as_str() ?? "" } else { "" }
+    if words.len() > 300 { std.text.from_utf8_lossy(std.bytes.of_str(words)[0..300]) } else { words }
+}
+
+priv fn body_of(m: Model, job: Job) -> str needs { std.tasks.Tasks, std.Unsafe } {
+    let shot: Vec<u8> = if m.pictures { photo(job.picture, LONG_EDGE).0 } else { Vec.new() }
+    let out = "{\"model\":${std.json.encode(m.name)},\"stream\":true,"
+    if !m.effort.is_empty() { out.push("\"reasoning_effort\":${std.json.encode(m.effort)},") }
+    if !m.tier.is_empty() { out.push("\"service_tier\":${std.json.encode(m.tier)},") }
+    out.push("\"tools\":${blood_rain.tools(m.helped)},\"tool_choice\":\"auto\",")
+    out.push("\"messages\":[{\"role\":\"system\",\"content\":${std.json.encode(blood_rain.RULES)}},{\"role\":\"user\",\"content\":")
+    if !shot.is_empty() {
+        out.push("[{\"type\":\"text\",\"text\":${std.json.encode(job.story)}},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/jpeg;base64,")
+        std.enc.push_base64(mut out, shot, shot.len(), .Standard)
+        out.push("\"}}")
+        if !job.desk.is_empty() {
+            out.push(",{\"type\":\"text\",\"text\":\"The whole desktop, for orientation only. Points always mean the first picture.\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/jpeg;base64,")
+            std.enc.push_base64(mut out, job.desk, job.desk.len(), .Standard)
+            out.push("\"}}")
+        }
+        out.push("]")
+    } else { out.push(std.json.encode(job.story)) }
+    out.push("}]}")
+    out
+}
+
+/// The smallest non-streamed request that asks the model to call one of our tools.
+priv fn probe_body(m: Model) -> str {
+    let out = "{\"model\":${std.json.encode(m.name)},\"stream\":false,"
+    if !m.effort.is_empty() { out.push("\"reasoning_effort\":${std.json.encode(m.effort)},") }
+    if !m.tier.is_empty() { out.push("\"service_tier\":${std.json.encode(m.tier)},") }
+    out.push("\"tools\":${blood_rain.tools(m.helped)},\"tool_choice\":\"auto\",")
+    out.push("\"messages\":[{\"role\":\"system\",\"content\":\"Use the tools for every action. Text replies are ignored.\"},{\"role\":\"user\",\"content\":\"Call the rest tool now and write nothing else.\"}]}")
+    out
+}

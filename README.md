@@ -2,10 +2,10 @@
 
 <img src="docs/hero.png" alt="Blood Rain: a drop of blood with an eye" width="820">
 
-**Our own take on OpenAI's Skydive: an app for Windows that uses your computer for you.**<br>
+**Our own open-source take on OpenAI's Skydive: an app for Windows that uses your computer for you.**<br>
 Say or type what you want, and keep talking. It sees your screen, and it clicks, types and draws on it.
 
-[What it is](#what-it-is) · [Install](#install) · [What it needs](#what-it-needs) · [Use](#use) · [Privacy](#what-leaves-the-pc) · [Settings](#settings) · [Help](#report-and-help)
+[What it is](#what-it-is) · [Install](#install) · [What it needs](#what-it-needs) · [Use](#use) · [Privacy](#what-leaves-the-pc) · [Settings](#settings) · [Contribute](#contribute)
 
 </div>
 
@@ -19,7 +19,7 @@ The download has two programs, and they are easy to mix up:
 
 | | Blood Rain | Saccade |
 | --- | --- | --- |
-| What is it? | The app that you talk to | An engine that runs one small AI model on your graphics card |
+| What is it? | The app that you talk to | [An engine](https://github.com/leviathofnoesia/saccade) that runs one small AI model on your graphics card |
 | What does it do? | Listens, plans, clicks, types, draws, and asks before anything risky | Gets one picture and one question, such as "where is the red button?", and answers in about 33 ms |
 | Does it click? | Yes | No. It only answers |
 | Do you need it? | Yes | No. It is for people with an NVIDIA card. Others can use a fast model on the internet, or none |
@@ -177,12 +177,12 @@ All settings are environment variables. Start Blood Rain again after you change 
 - Rules about words, such as "when", "stop" and "how many", know English only.
 - An order that waits for a message can wait for the wrong word if you do not say what the message says.
 
-## Report and help
+## Contribute
 
 - [It does not work, it did the wrong thing, or you have an idea](https://github.com/leviathofnoesia/blood-rain/issues/new/choose)
 - [Ask a question](https://github.com/leviathofnoesia/blood-rain/discussions)
 - [Report a security problem in private](SECURITY.md)
 
-Reports from other PCs, other models and other apps help most. [CONTRIBUTING.md](CONTRIBUTING.md) says more.
+Reports from other PCs, other models and other apps help most. [CONTRIBUTING.md](CONTRIBUTING.md) says how to build it, test it and send a change, and [AGENTS.md](AGENTS.md) how it works inside. Every change is reviewed and merged by the owner.
 
-Blood Rain and Saccade are free to use, and their source is not public. The [license](LICENSE) has the details. It is not made by OpenAI and has no connection to it. Created in [T3 Code](https://t3.codes).
+Blood Rain and [Saccade](https://github.com/leviathofnoesia/saccade) are open source under the [MIT license](LICENSE). The font of the film is Geist, under the [Open Font License](film/fonts/OFL.txt). It is not made by OpenAI and has no connection to it. Created in [T3 Code](https://t3.codes).

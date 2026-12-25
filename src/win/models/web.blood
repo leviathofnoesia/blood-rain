@@ -1,0 +1,162 @@
+/// One streaming POST through WinHTTP, so Windows does the encryption and checks the certificates.
+namespace blood_rain.win
+
+pub shareable extern service Http {
+    fn open(@ptr agent: [u16], access: u32, proxy: u64, bypass: u64, flags: u32) -> u64 = "WinHttpOpen";
+    fn connect(session: u64, @ptr host: [u16], port: u16, reserved: u32) -> u64 = "WinHttpConnect";
+    fn request(connect: u64, @ptr verb: [u16], @ptr path: [u16], version: u64, referrer: u64, accept: u64, flags: u32) -> u64 = "WinHttpOpenRequest";
+    fn timeouts(h: u64, resolve: i32, connect: i32, send: i32, receive: i32) -> i32 = "WinHttpSetTimeouts";
+    fn set(h: u64, option: u32, mut value: u32, size: u32) -> i32 = "WinHttpSetOption";
+    fn send(request: u64, @ptr headers: [u16], headers_len: u32, @ptr body: [u8], body_len: u32, total: u32, context: u64) -> i32 = "WinHttpSendRequest";
+    fn receive(request: u64, reserved: u64) -> i32 = "WinHttpReceiveResponse";
+    fn status(request: u64, what: u32, name: u64, mut out: u32, mut size: u32, index: u64) -> i32 = "WinHttpQueryHeaders";
+    fn read(request: u64, @ptr mut out: [u8], size: u32, mut got: u32) -> i32 = "WinHttpReadData";
+    fn shut(h: u64) -> i32 = "WinHttpCloseHandle";
+    fn error() -> u32 = "GetLastError";
+    fn upgrade(request: u64, option: u32, value: u64, size: u32) -> i32 = "WinHttpSetOption";
+    fn socket(request: u64, context: u64) -> u64 = "WinHttpWebSocketCompleteUpgrade";
+    fn say(socket: u64, kind: u32, @ptr body: [u8], size: u32) -> u32 = "WinHttpWebSocketSend";
+    fn listen(socket: u64, @ptr mut out: [u8], size: u32, mut got: u32, mut kind: u32) -> u32 = "WinHttpWebSocketReceive";
+}
+
+/// Where the model lives. `key`, `effort`, `tier` and `header` may be empty. `header` is one extra HTTP header
+/// that some providers want, such as "x-session: 1". `route` is the end of the address, such as
+/// "/chat/completions". `helped` if a fast model looks at pictures for its orders. `patience_ms` is the longest silence before giving up.
+pub struct Model { url: str, route: str, patience_ms: i32, key: str, name: str, effort: str, tier: str, header: str, pictures: bool, helped: bool }
+
+/// A model with nothing special about it. What is special is set afterwards.
+pub fn Model.at(url: str, key: str, name: str) -> Model {
+    Model { url: url.clone(), route: "/chat/completions", patience_ms: 60000, key: key.clone(), name: name.clone(), effort: "", tier: "", header: "", pictures: false, helped: false }
+}
+
+priv struct Address { secure: bool, host: str, port: u16, path: str }
+
+priv fn address(url: str, route: str) -> Option<Address> {
+    let secure = url.starts_with("https://") || url.starts_with("wss://")
+    if !secure && !url.starts_with("http://") && !url.starts_with("ws://") { return .None }
+    let start = (url.find("://") ?? 0) + 3
+    let rest = "${url[start..url.len()]}"
+    while rest.ends_with("/") { rest = "${rest[0..rest.len() - 1]}" }
+    let cut = rest.find("/") ?? rest.len()
+    let colon = rest[0..cut].find(":") ?? cut
+    let port: u64 = if secure { 443 } else { 80 }
+    if colon < cut { port = std.num.parse_u64(rest[colon + 1..cut]) ?? 0 }
+    if colon == 0 || port == 0 || port > 65535 { return .None }
+    .Some(Address { secure, host: "${rest[0..colon]}", port: port.to_u16(), path: "${rest[cut..rest.len()]}$route" })
+}
+
+/// Empty if the settings are usable, or what is wrong with them.
+pub fn Model.problem(m: Model) -> str {
+    let .Some(a) = address(m.url, m.route) else { return "The model address must start with https:// or http://, or wss:// for speech." }
+    if m.name.is_empty() { return "No model name is set." }
+    if !a.secure && !m.is_here() && !m.key.is_empty() { return "The key would travel unprotected. Use https://." }
+    ""
+}
+
+/// True if the model runs on this PC.
+pub fn Model.is_here(m: Model) -> bool {
+    let .Some(a) = address(m.url, m.route) else { return false }
+    a.host == "localhost" || a.host == "127.0.0.1"
+}
+
+/// Keeps the connection open between calls, which saves the slow part of the next one.
+pub struct Wire { session: u64, connect: u64, secure: bool, path: Vec<u16> }
+
+pub fn Wire.open(m: Model) -> Option<Wire> needs { Http } {
+    let .Some(a) = address(m.url, m.route) else { return .None }
+    let session = Http.open(std.sys.utf8_to_utf16_nul("blood-rain/0.2"), 4, 0, 0, 0)
+    let _ = Http.timeouts(session, std.num.min(m.patience_ms, 10000), std.num.min(m.patience_ms, 10000), std.num.min(m.patience_ms, 30000), m.patience_ms)
+    let connect = Http.connect(session, std.sys.utf8_to_utf16_nul(a.host), a.port, 0)
+    if connect == 0 { return .None }
+    .Some(Wire { session, connect, secure: a.secure, path: std.sys.utf8_to_utf16_nul(a.path) })
+}
+
+/// Connects now, so that the first real call does not have to. Sends no key and no content.
+pub fn Wire.warm(l: Wire) needs { Http } {
+    let r = Http.request(l.connect, std.sys.utf8_to_utf16_nul("HEAD"), std.sys.utf8_to_utf16_nul("/"), 0, 0, 0, if l.secure { 0x00800000 } else { 0 })
+    let no_redirects: u32 = 2
+    let _ = Http.set(r, 63, mut no_redirects, 4)
+    let empty: [u16; 1] = [0]
+    let none: [u8; 1] = [0]
+    let _ = Http.send(r, empty, 0, none, 0, 0, 0)
+    let _ = Http.receive(r, 0)
+    let _ = Http.shut(r)
+}
+
+pub fn Wire.close(l: Wire) needs { Http } {
+    let _ = Http.shut(l.connect)
+    let _ = Http.shut(l.session)
+}
+
+/// Sends JSON and waits for the first byte. Returns the request and the HTTP status, or a Windows error.
+pub fn Wire.post(l: Wire, m: Model, body: [u8]) -> Result<(u64, u32), u32> needs { Http } { l.post_as(m, "application/json", body) }
+
+/// Opens a WebSocket. The two sides can then talk at any time.
+pub fn Wire.socket(l: Wire, m: Model) -> Result<u64, str> needs { Http } {
+    let r = Http.request(l.connect, std.sys.utf8_to_utf16_nul("GET"), l.path, 0, 0, 0, if l.secure { 0x00800000 } else { 0 })
+    defer { let _ = Http.shut(r) }
+    let no_redirects: u32 = 2
+    let _ = Http.set(r, 63, mut no_redirects, 4)
+    let _ = Http.upgrade(r, 114, 0, 0)
+    // Silence is normal here, so it must not end the connection.
+    let _ = Http.timeouts(r, 10000, 10000, 10000, 0)
+    let headers = std.sys.utf8_to_utf16_nul(if m.key.is_empty() { "" } else { "Authorization: Bearer ${m.key}\r\n" })
+    let none: [u8; 1] = [0]
+    if Http.send(r, headers, (headers.len() - 1).to_u32(), none, 0, 0, 0) == 0 || Http.receive(r, 0) == 0 { return .Err("cannot be reached (Windows error ${Http.error()})") }
+    let status: u32 = 0
+    let size: u32 = 4
+    let _ = Http.status(r, 0x20000013, 0, mut status, mut size, 0)
+    if status != 101 { return .Err("said $status") }
+    let s = Http.socket(r, 0)
+    if s == 0 { .Err("did not open the connection") } else { .Ok(s) }
+}
+
+pub fn Wire.post_as(l: Wire, m: Model, kind: str, body: [u8]) -> Result<(u64, u32), u32> needs { Http } {
+    let r = Http.request(l.connect, std.sys.utf8_to_utf16_nul("POST"), l.path, 0, 0, 0, if l.secure { 0x00800000 } else { 0 })
+    // Never follow a redirect: it could carry the key to another server.
+    let no_redirects: u32 = 2
+    let _ = Http.set(r, 63, mut no_redirects, 4)
+    let headers = "Content-Type: $kind\r\nAccept: text/event-stream\r\n"
+    if !m.key.is_empty() { headers.push("Authorization: Bearer ${m.key}\r\n") }
+    if !m.header.is_empty() { headers.push("${m.header}\r\n") }
+    let wide = std.sys.utf8_to_utf16_nul(headers)
+    let n = body.len.to_u32()
+    if Http.send(r, wide, (wide.len() - 1).to_u32(), body, n, n, 0) == 0 || Http.receive(r, 0) == 0 {
+        let code = Http.error()
+        let _ = Http.shut(r)
+        return .Err(code)
+    }
+    let status: u32 = 0
+    let size: u32 = 4
+    let _ = Http.status(r, 0x20000013, 0, mut status, mut size, 0)
+    .Ok((r, status))
+}
+
+/// Waits for the next piece. Empty at the end, `.None` if the connection broke.
+pub fn next_piece(request: u64) -> Option<Vec<u8>> needs { Http } {
+    let out: Vec<u8> = Vec.filled(8192, 0)
+    let got: u32 = 0
+    if Http.read(request, mut out, 8192, mut got) == 0 { return .None }
+    out.truncate(got.to_u64())
+    .Some(move out)
+}
+
+/// No answer that is read as a whole is longer than this.
+priv const MOST_BYTES: u64 = 1000000
+
+/// Sends something and reads the whole answer: the HTTP status and the text, or what went wrong, to go after "The server".
+pub fn Wire.ask(l: Wire, m: Model, kind: str, body: [u8]) -> Result<(u32, str), str> needs { Http } {
+    let (call, status) = match l.post_as(m, kind, body) {
+        .Ok(x) => x
+        .Err(code) => return .Err("cannot be reached (Windows error $code)")
+    }
+    defer { let _ = Http.shut(call) }
+    let raw = std.bytes.Bytes.new()
+    loop {
+        let .Some(piece) = next_piece(call) else { return .Err("broke the connection") }
+        if piece.is_empty() { break }
+        raw.push_bytes(piece)
+        if raw.len() > MOST_BYTES { return .Err("sent too much") }
+    }
+    .Ok((status, "${raw.to_str() ?? ""}"))
+}

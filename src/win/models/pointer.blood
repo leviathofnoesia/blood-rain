@@ -1,0 +1,137 @@
+/// Finds things that only words can describe, for orders with `Meant`.
+/// The model looks at a fresh picture for every single place that it reports.
+namespace blood_rain.win
+
+/// `picture` is the window that the order is for. `again` if a click on the last answer changed nothing there. The model does not get to see `duds`.
+/// If there are `proofs`, the order was fooled too often, and it is time to find out which of its `words` are best.
+pub struct Search { order: u64, words: Vec<str>, proofs: Option<Vec<Proof>>, picture: blood_rain.Picture, again: bool, duds: Vec<blood_rain.Patch> }
+
+/// `ok` is false if the model could not be asked. The picture comes back, so that nobody has to copy it.
+pub struct Pointed { order: u64, at: Option<blood_rain.Patch>, unsure: bool, ok: bool, picture: blood_rain.Picture }
+
+/// Small pictures come back sooner. Below this, tests missed small things.
+priv const SEARCH_EDGE: u64 = 980
+
+/// Takes searches until `searches` closes.
+pub fn point(m: Model, searches: std.sync.Channel<Search>, points: std.sync.Channel<Pointed>, heard: std.sync.Channel<Heard>, home: u32) needs { std.tasks.Tasks, std.Unsafe, Win32, Sockets, Http } {
+    let fast = Fast.open(m, PICTURE_MS)
+    if !fast.is_set() { return }
+    fast.warm()
+    let usual = Usual.new(0)
+    loop {
+        let s = searches.recv() catch { std.sync.ChannelClosed { .. } => break }
+        if usual.order != s.order { usual = Usual.new(s.order) }
+        if s.proofs is .Some(proofs) { if fast.m.is_here() { let word = best_words(fast, s, proofs, usual.word); if word != usual.word { usual = Usual { word, ..Usual.new(s.order) } } } }
+        let under: Vec<blood_rain.Picture> = []
+        for d in s.duds { under.push(s.picture.cover(d)) }
+        let Finding { at, unsure, trouble } = find(fast, mut usual, s)
+        for i in 0..under.len() { s.picture.restore(under[under.len() - 1 - i]) }
+        let Search { order, picture, .. } = move s
+        let _ = points.send(Pointed { order, at, unsure, ok: trouble.is_empty(), picture: move picture })
+        if !trouble.is_empty() { let _ = heard.send(Heard { event: .Tick, trouble }); let _ = Win32.post(home, SAW, 0, 0) }
+    }
+    fast.close()
+}
+
+/// Where the thing is, and what went wrong, if anything. `unsure` if something may be it, but that is not good enough for a click.
+priv struct Finding { at: Option<blood_rain.Patch>, unsure: bool, trouble: str }
+
+priv fn Finding.here(at: blood_rain.Patch) -> Finding { Finding { at: .Some(at), unsure: false, trouble: "" } }
+priv fn Finding.none(move trouble: str) -> Finding { Finding { at: .None, unsure: false, trouble: move trouble } }
+priv fn Finding.that(at: blood_rain.Patch, how: blood_rain.Likely) -> Finding { if how is .Yes { Finding.here(at) } else { Finding { unsure: how is .Maybe, ..Finding.none("") } } }
+
+/// How many dots a look for the thing of an order needs, or 0 until it was found once. An order often looks for the same thing many times.
+/// `missed` is how many small looks in a row did not see what a full one saw. `word` is which of its descriptions is in use, `found` how often
+/// it found the thing, and `sure` how sure it was then. `blank` is how many looks in a row found nothing: each of them tries the next description.
+priv struct Usual { order: u64, dots: u64, missed: u64, word: u64, found: u64, sure: f64, blank: u64 }
+
+priv fn Usual.new(order: u64) -> Usual { Usual { order, dots: 0, missed: 0, word: 0, found: 0, sure: 0.0, blank: 0 } }
+
+/// Once the thing was found this often, a find that is much less sure than those is something else. On hard test pictures the right
+/// thing got 0.8 or more from good words, and a wrong one never more than 0.6.
+priv const OFTEN: u64 = 5
+priv const MUCH_LESS: f64 = 0.7
+
+priv fn Usual.least(u: Usual) -> f64 { if u.found < OFTEN { 0.0 } else { u.sure * MUCH_LESS } }
+priv fn Usual.saw(mut u: Usual, sure: f64) { u.sure = if u.found == 0 { sure } else { u.sure * 0.9 + sure * 0.1 }; u.found += 1; u.blank = 0 }
+
+priv const MOST_MISSED: u64 = 2
+
+/// A small look counts only if it is very sure, and never after a click that changed nothing: it may have pointed beside the thing.
+/// If small ones keep missing what a full one finds, the order gets only full ones.
+priv fn find(f: Fast, mut usual: Usual, s: Search) -> Finding needs { std.tasks.Tasks, std.Unsafe, Win32, Sockets, Http } {
+    if !f.m.is_here() { return by_box(f, s) }
+    let what = s.words[(usual.word + usual.blank) % s.words.len()]
+    let strict = s.again || usual.blank % s.words.len() != 0
+    let small = !s.again && usual.dots != 0 && usual.dots < blood_rain.FULL_LOOK && usual.missed < MOST_MISSED
+    if small {
+        let (found, trouble) = one_look(f, s.picture, what, usual.dots, true, usual.least())
+        if !trouble.is_empty() { return Finding.none(trouble) }
+        if found is .Some(k) { if k.how is .Yes { usual.missed = 0; usual.saw(k.sure); return Finding.here(k.at) } }
+    }
+    let (found, trouble) = one_look(f, s.picture, what, blood_rain.FULL_LOOK, strict, usual.least())
+    usual.blank += 1
+    let .Some(k) = found else { return Finding.none(trouble) }
+    if k.how is .Yes { usual.saw(k.sure); if small { usual.missed += 1 } else if usual.dots == 0 { usual.dots = k.dots } }
+    Finding.that(k.at, k.how)
+}
+
+/// One look at the whole picture, by a model on this PC.
+priv fn one_look(f: Fast, p: blood_rain.Picture, what: str, dots: u64, strict: bool, least: f64) -> (Option<blood_rain.Marked>, str) needs { std.tasks.Tasks, std.Unsafe, Win32, Sockets, Http } {
+    let (answers, trouble) = f.about_picture(p, p.edge_for(dots), blood_rain.box_question(what))
+    let .Some(a) = answers else { return (.None, trouble) }
+    (p.marked(a, strict, least), "")
+}
+
+/// Which description finds the things that were right, and does not fall for what the one in use, `now`, fell for.
+priv fn best_words(f: Fast, s: Search, proofs: Vec<Proof>, now: u64) -> u64 needs { std.tasks.Tasks, std.Unsafe, Win32, Sockets, Http } {
+    let points: Vec<u64> = []
+    for i in 0..s.words.len() {
+        let n: u64 = 0
+        for p in proofs { if takes(f, p.picture, s.words[i], [p.thing]) { n += 1 } }
+        // Being fooled again is worse than to miss one.
+        if i != now { if !takes(f, s.picture, s.words[i], s.duds) { n += 2 } }
+        points.push(n)
+    }
+    let best = now
+    for i in 0..points.len() { if points[i] > points[best] { best = i } }
+    best
+}
+
+/// True if a look for `what` would click one of these things.
+priv fn takes(f: Fast, p: blood_rain.Picture, what: str, things: Vec<blood_rain.Patch>) -> bool needs { std.tasks.Tasks, std.Unsafe, Win32, Sockets, Http } {
+    let (found, _) = one_look(f, p, what, blood_rain.FULL_LOOK, false, 0.0)
+    let .Some(k) = found else { return false }
+    if !(k.how is .Yes) { return false }
+    for t in things { if far(k.at.at.x, t.at.x) * 2 <= t.w.to_u64() && far(k.at.at.y, t.at.y) * 2 <= t.h.to_u64() { return true } }
+    false
+}
+
+/// Below `NOT_THERE` the thing is clearly not on the screen. The second look decides: from `IT_IS` on it is good enough for a click, and
+/// from `MAY_BE` on the thinker should have a look. On 200 real screens that was right 151 times and wrong 8 times.
+/// When the thing was not there, it took something else 7 times.
+priv const NOT_THERE: f64 = 0.05
+priv const MAY_BE: f64 = 0.1
+priv const IT_IS: f64 = 0.5
+/// If a click there changed nothing, it may have been a lookalike.
+priv const STILL_IT: f64 = 0.9
+
+/// For models that can draw a box. One look is enough if the thing is plain to see, else a second one closer.
+priv fn by_box(f: Fast, s: Search) -> Finding needs { std.tasks.Tasks, std.Unsafe, Win32, Sockets, Http } {
+    let p = s.picture
+    let (first, trouble) = place(f, s, blood_rain.Area { x: 0, y: 0, w: p.w, h: p.h })
+    let .Some(a) = first else { return Finding.none(trouble) }
+    if a.there < NOT_THERE { return Finding.none("") }
+    if a.plain && !s.again { return Finding.here(a.at) }
+    let side = std.num.max(p.w, p.h) * 2 / 5
+    let (second, trouble) = place(f, s, p.around(a.at.at, side, side * 5 / 8))
+    let .Some(b) = second else { return Finding.none(trouble) }
+    if b.there >= (if s.again { STILL_IT } else { IT_IS }) { return Finding.here(b.at) }
+    Finding { unsure: b.there >= MAY_BE && !s.again, ..Finding.none("") }
+}
+
+priv fn place(f: Fast, s: Search, part: blood_rain.Area) -> (Option<blood_rain.Pointing>, str) needs { std.tasks.Tasks, std.Unsafe, Win32, Sockets, Http } {
+    let (answers, trouble) = f.about_picture(s.picture.ruled(part, SEARCH_EDGE), SEARCH_EDGE, part.point_questions(s.words[0]))
+    let .Some(a) = answers else { return (.None, trouble) }
+    (s.picture.placed(part, SEARCH_EDGE, a), "")
+}

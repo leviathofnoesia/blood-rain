@@ -1,0 +1,173 @@
+/// Questions to a model on this PC, without encryption, over one connection that stays open. The client of Windows needs
+/// 0.24 ms for a small question and 0.77 ms for a full picture. This one needs 0.06 and 0.41 ms, and less when the PC is busy.
+namespace blood_rain.win
+
+@repr(C) @derive(Copy) priv struct Where { family: u16, port: u16, address: u32, rest: u64 }
+
+pub shareable extern service Sockets {
+    fn start(version: u16, @ptr mut out: [u64]) -> i32 = "WSAStartup";
+    fn socket(family: i32, kind: i32, protocol: i32) -> u64 = "socket";
+    fn set(s: u64, level: i32, option: i32, mut value: i32, size: i32) -> i32 = "setsockopt";
+    fn tune(s: u64, what: u32, mut value: u32, size: u32, out: u64, room: u32, mut got: u32, later: u64, done: u64) -> i32 = "WSAIoctl";
+    fn connect(s: u64, to: Where, size: i32) -> i32 = "connect";
+    fn send(s: u64, @ptr data: [u8], size: i32, flags: i32) -> i32 = "send";
+    fn receive(s: u64, @ptr mut out: [u8], size: i32, flags: i32) -> i32 = "recv";
+    fn close(s: u64) -> i32 = "closesocket";
+    fn error() -> i32 = "WSAGetLastError";
+}
+
+/// Where the model is and how to talk to it. The connection itself, or 0, is kept next to it.
+pub struct Near { port: u16, head: str, patience_ms: i32 }
+
+priv const NO_SOCKET: u64 = 0xFFFFFFFFFFFFFFFF
+priv const TOO_LATE: i32 = 10060
+
+pub fn Near.new(m: Model) -> Option<Near> needs { Sockets } {
+    let a = address(m.url, m.route)?
+    if a.secure || !m.is_here() { return .None }
+    let about: [u64; 64] = [0; 64]
+    let _ = Sockets.start(0x0202, mut about)
+    let head = "POST ${a.path} HTTP/1.1\r\nHost: ${a.host}:${a.port}\r\n"
+    if !m.key.is_empty() { head.push("Authorization: Bearer ${m.key}\r\n") }
+    if !m.header.is_empty() { head.push("${m.header}\r\n") }
+    .Some(Near { port: a.port, head: move head, patience_ms: m.patience_ms })
+}
+
+/// Connects now, so that the first question does not have to.
+pub fn Near.warm(n: Near, socket: std.sync.Atomic<u64>) needs { Sockets } { if socket.load(.Relaxed) == 0 { socket.store(n.dial(), .Relaxed) } }
+
+/// True if the server answers. Saccade already listens while it loads the model, and answers once that is done.
+pub fn Near.answers(n: Near) -> bool needs { Sockets } {
+    let socket: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+    let got = n.ask(socket, "application/json", std.bytes.of_str("{}"))
+    hang_up(socket)
+    got is .Ok(_)
+}
+
+pub fn hang_up(socket: std.sync.Atomic<u64>) needs { Sockets } {
+    let s = socket.swap(0, .Relaxed)
+    if s != 0 { let _ = Sockets.close(s) }
+}
+
+/// A new connection, or 0.
+priv fn Near.dial(n: Near) -> u64 needs { Sockets } {
+    let s = Sockets.socket(2, 1, 6)
+    if s == NO_SOCKET { return 0 }
+    // Send small things at once, and never wait longer than the person would.
+    let (yes, patience) = (1i32, n.patience_ms)
+    let _ = Sockets.set(s, 6, 1, mut yes, 4)
+    let _ = Sockets.set(s, 0xFFFF, 0x1006, mut patience, 4)
+    let _ = Sockets.set(s, 0xFFFF, 0x1005, mut patience, 4)
+    // Without a server Windows would knock again and again for two seconds. On this PC the first answer is enough.
+    let (once, got) = (0x00FEFFFFu32, 0u32)
+    let _ = Sockets.tune(s, 0x98000011, mut once, 4, 0, 0, mut got, 0, 0)
+    let to = Where { family: 2, port: n.port >> 8 | n.port << 8, address: 0x0100007F, rest: 0 }
+    if Sockets.connect(s, to, 16) != 0 { let _ = Sockets.close(s); return 0 }
+    s
+}
+
+/// Sends something and reads the whole answer, like `Wire.ask`.
+pub fn Near.ask(n: Near, socket: std.sync.Atomic<u64>, kind: str, body: [u8]) -> Result<(u32, str), str> needs { Sockets } {
+    // The server may have closed a connection that was quiet for long. Then a new one is tried, once.
+    for fresh in [false, true] {
+        let was_open = socket.load(.Relaxed) != 0
+        n.warm(socket)
+        let s = socket.load(.Relaxed)
+        if s == 0 { return .Err("cannot be reached") }
+        let head = "${n.head}Content-Type: $kind\r\nContent-Length: ${body.len}\r\n\r\n"
+        let sent = send_all(s, std.bytes.of_str(head)) && send_all(s, body)
+        let answer = if sent { read_answer(s) } else { Answer { status: 0, text: "", keep: false, silent: true } }
+        if !answer.keep { hang_up(socket) }
+        if answer.status != 0 { return .Ok((answer.status, answer.text)) }
+        if fresh || !was_open || !answer.silent { return .Err("broke the connection") }
+    }
+    .Err("broke the connection")
+}
+
+priv fn send_all(s: u64, data: [u8]) -> bool needs { Sockets } {
+    let at: u64 = 0
+    while at < data.len {
+        let n = Sockets.send(s, data[at..data.len], (data.len - at).to_i32(), 0)
+        if n <= 0 { return false }
+        at += n.to_u64()
+    }
+    true
+}
+
+/// `status` is 0 if the answer did not come whole, and `silent` if the other side hung up without a word. `keep` if the connection can be used again.
+priv struct Answer { status: u32, text: str, keep: bool, silent: bool }
+
+priv fn read_answer(s: u64) -> Answer needs { Sockets } {
+    let got = std.bytes.Bytes.new()
+    let part: Vec<u8> = Vec.filled(65536, 0)
+    let shape: Option<Shape> = .None
+    loop {
+        let n = Sockets.receive(s, mut part, 65536, 0)
+        if n > 0 { got.push_bytes(part.view_of()[0..n.to_u64()]) }
+        if shape.is_none() { shape = Shape.of(got.view_of()) }
+        if shape is .Some(k) {
+            if k.whole(got.view_of(), n == 0) is .Some(text) { return Answer { status: k.status, text: text.clone(), keep: k.keep && n > 0, silent: false } }
+        }
+        if n <= 0 || got.len() > MOST_BYTES { return Answer { status: 0, text: "", keep: false, silent: got.len() == 0 && (n == 0 || Sockets.error() != TOO_LATE) } }
+    }
+}
+
+/// What the lines at the top say about the rest. The body begins at `start`. `size` is `.None` if only the end of the connection ends it.
+priv struct Shape { status: u32, start: u64, size: Option<u64>, chunked: bool, keep: bool }
+
+priv fn Shape.of(got: [u8]) -> Option<Shape> {
+    let end = find_end(got, 0)?
+    let head = std.text.ascii_lower_str(std.text.from_utf8_lossy(got[0..end]))
+    let k = Shape { status: 0, start: end + 4, size: .None, chunked: false, keep: true }
+    for line in std.text.split(head, "\r\n") {
+        if k.status == 0 {
+            k.status = (std.num.parse_u64(std.text.split(line, " ").get(1) ?? "") ?? 0).to_u32()
+            if k.status == 0 { return .None }
+            continue
+        }
+        let cut = line.find(":") ?? line.len()
+        if cut == line.len() { continue }
+        let name = "${line[0..cut]}"
+        let value = std.text.trim("${line[cut + 1..line.len()]}")
+        if name == "content-length" { k.size = .Some(std.num.parse_u64(value) ?? 0) }
+        if name == "transfer-encoding" { k.chunked = value.contains("chunked") }
+        if name == "connection" { k.keep = !value.contains("close") }
+    }
+    .Some(k)
+}
+
+/// Where the next empty line begins.
+priv fn find_end(got: [u8], from: u64) -> Option<u64> {
+    for i in from..got.len { if i + 3 < got.len && got[i] == 13 && got[i + 1] == 10 && got[i + 2] == 13 && got[i + 3] == 10 { return .Some(i) } }
+    .None
+}
+
+/// The body, once it is all here.
+priv fn Shape.whole(k: Shape, got: [u8], ended: bool) -> Option<str> {
+    if k.chunked { return unpacked(got, k.start) }
+    if k.size is .Some(n) { return if got.len >= k.start + n { .Some(std.text.from_utf8_lossy(got[k.start..k.start + n])) } else { .None } }
+    if ended { .Some(std.text.from_utf8_lossy(got[k.start..got.len])) } else { .None }
+}
+
+/// Puts a body together that came in pieces, each with its length in front. The last one has the length 0.
+priv fn unpacked(got: [u8], start: u64) -> Option<str> {
+    let (at, body) = (start, std.bytes.Bytes.new())
+    loop {
+        let size: u64 = 0
+        let digits: u64 = 0
+        while at < got.len && digits < 8 {
+            let c = got[at].to_u64()
+            let v: u64 = if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else if c >= 65 && c <= 70 { c - 55 } else { break }
+            size = size * 16 + v
+            at += 1
+            digits += 1
+        }
+        if digits == 0 { return .None }
+        while at < got.len && got[at] != 10 { at += 1 }
+        at += 1
+        if size == 0 { return if at + 2 <= got.len { .Some(std.text.from_utf8_lossy(body.view_of())) } else { .None } }
+        if at + size + 2 > got.len { return .None }
+        body.push_bytes(got[at..at + size])
+        at += size + 2
+    }
+}

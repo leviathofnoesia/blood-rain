@@ -1,0 +1,156 @@
+/// Puts shapes together to lines of text, without knowing what they say.
+namespace blood_rain.reading
+
+/// Text is at least and at most this high.
+priv const LOW: u32 = 5
+priv const HIGH: u32 = 72
+priv const NOWHERE: Strip = Strip { l: 0xFFFFFFFF, t: 0xFFFFFFFF, r: 0, b: 0 }
+
+/// Shapes on one line. `letters` is the place without what `add` brought, so that a line cannot grow bit by bit.
+/// `level` says that all of them start and end at the same height.
+@derive(Copy) priv struct Group { place: Strip, letters: Strip, count: u32, level: bool }
+
+/// What is where on the picture, by height, so that everything only has to look at its neighbours.
+priv struct Shelves { rows: Vec<Vec<u32>> }
+priv const SHELF: u32 = 16
+
+priv fn Shelves.new(p: Light) -> Shelves { Shelves { rows: [Vec.new() for _ in 0..p.h / SHELF.to_u64() + 3] } }
+
+priv fn Shelves.put(mut s: Shelves, top: u32, bottom: u32, what: u64) {
+    for y in top / SHELF..std.num.min(bottom / SHELF + 1, s.rows.len().to_u32()) { s.rows[y.to_u64()].push(what.to_u32()) }
+}
+
+/// The pieces of text on a picture, from top to bottom. A gap wider than the letters are high ends a piece.
+pub fn strips(p: Light) -> Vec<Strip> needs { std.tasks.Tasks } {
+    let all: Vec<Strip> = [s for s in shapes(p) if s.high() <= HIGH && s.wide() <= s.high() * 60 + 60 && !p.is_side(s)]
+    std.slice.sort_by_key(mut all) { s => s.l }
+    // Letters first. Dots, commas and strokes come to a line of letters afterwards.
+    let near = Shelves.new(p)
+    for i in 0..all.len() { if all[i].high() >= LOW { near.put(all[i].t, all[i].b - 1, i) } }
+    let parent: Vec<u32> = [i.to_u32() for i in 0..all.len()]
+    for i in 0..all.len() { if all[i].high() >= LOW { join(all, near, i, mut parent) } }
+    let lines = without_boxes(p, gather(all, mut parent))
+    let places = Shelves.new(p)
+    for i in 0..lines.len() { places.put(lines[i].letters.t - std.num.min(lines[i].letters.t, 2), lines[i].letters.b + lines[i].letters.high() / 4 + 1, i) }
+    for s in all { if s.high() < LOW { let _ = add(mut lines, places, s, NONE) } }
+    // A comma or a quote of big letters is high enough to be a line of its own.
+    for i in 0..lines.len() { if lines[i].count <= 2 && add(mut lines, places, lines[i].place, i.to_u32()) { lines[i].count = 0 } }
+    let whole = side_by_side(p, lines)
+    let around = Shelves.new(p)
+    for i in 0..whole.len() { around.put(whole[i].t, whole[i].b - 1, i) }
+    let out: Vec<Strip> = [s for s in whole if s.high() > LOW && s.wide() >= 3 && !is_bit(whole, around, s)]
+    std.slice.sort_by_key(mut out) { s => s.t }
+    out
+}
+
+/// Adds something small to the line of much bigger letters that it stands in. A line never takes itself, which is `not`.
+priv fn add(mut lines: Vec<Group>, places: Shelves, s: Strip, not: u32) -> bool {
+    for k in places.rows[(s.t / SHELF).to_u64()] {
+        let l = lines[k.to_u64()].letters
+        if k == not || lines[k.to_u64()].count == 0 || s.high() * 3 >= l.high() * 2 || s.wide() > l.high() && s.high() >= LOW { continue }
+        let reach = l.high() / 2 + 1
+        if s.l <= l.r + reach && s.r + reach >= l.l && s.t + 2 >= l.t && s.b <= l.b + l.high() / 4 + 1 { lines[k.to_u64()].place = lines[k.to_u64()].place.with(s); return true }
+    }
+    false
+}
+
+/// In wide letters the strokes of two neighbours can be far apart. As whole pieces they are close.
+priv fn side_by_side(p: Light, lines: Vec<Group>) -> Vec<Strip> {
+    let all: Vec<Strip> = [g.place for g in lines if g.count > 0]
+    std.slice.sort_by_key(mut all) { s => s.l }
+    let (near, gone): (Shelves, Vec<bool>) = (Shelves.new(p), Vec.filled(all.len(), false))
+    for i in 0..all.len() {
+        for y in all[i].t / SHELF..(all[i].b - 1) / SHELF + 1 { for j in near.rows[y.to_u64()] {
+            let k = j.to_u64()
+            if gone[k] || !all[i].follows(all[k]) { continue }
+            let both = all[i].with(all[k])
+            if both.high() * 2 > std.num.max(all[i].high(), all[k].high()) * 3 { continue }
+            all[i] = both
+            gone[k] = true
+        } }
+        near.put(all[i].t, all[i].b - 1, i)
+    }
+    [all[i] for i in 0..all.len() if !gone[i]]
+}
+
+/// True if `b` goes on with the line of `a`.
+priv fn Strip.follows(b: Strip, a: Strip) -> bool {
+    let (less, more) = (std.num.min(a.high(), b.high()), std.num.max(a.high(), b.high()))
+    let (top, bottom) = (std.num.max(a.t, b.t), std.num.min(a.b, b.b))
+    more <= less * 2 && bottom > top && (bottom - top) * 10 >= less * 6 && (b.l <= a.r || (b.l - a.r) * 10 <= more * 9)
+}
+
+/// Joins a letter with the ones that follow on the same line.
+priv fn join(all: Vec<Strip>, near: Shelves, i: u64, mut parent: Vec<u32>) {
+    let a = all[i]
+    let far = a.r + a.high() * 9 / 10 + 1
+    for y in a.t / SHELF..(a.b - 1) / SHELF + 1 {
+        let shelf = near.rows[y.to_u64()].view_of()
+        let (low, high) = (0u64, shelf.len())
+        while low < high { let mid = (low + high) / 2; if shelf[mid].to_u64() <= i { low = mid + 1 } else { high = mid } }
+        for k in low..shelf.len() {
+            let b = all[shelf[k].to_u64()]
+            if b.l > far { break }
+            if !b.follows(a) { continue }
+            let (p, q) = (root(mut parent, i.to_u32()), root(mut parent, shelf[k]))
+            if p != q { parent[q.to_u64()] = p }
+        }
+    }
+}
+
+/// One group for each line. A frame or a picture next to a text is far higher than its letters, and is left out.
+priv fn gather(all: Vec<Strip>, mut parent: Vec<u32>) -> Vec<Group> {
+    let place: Vec<u32> = Vec.filled(all.len(), NONE)
+    // How often each height comes up in a group.
+    let heights: Vec<[u16; 74]> = Vec.new()
+    let groups: Vec<u32> = Vec.filled(all.len(), NONE)
+    for i in 0..all.len() {
+        if all[i].high() < LOW { continue }
+        let r = root(mut parent, i.to_u32()).to_u64()
+        if place[r] == NONE { place[r] = heights.len().to_u32(); heights.push([0; 74]) }
+        groups[i] = place[r]
+        let n = heights[place[r].to_u64()][all[i].high().to_u64()]
+        if n < 60000 { heights[place[r].to_u64()][all[i].high().to_u64()] = n + 1 }
+    }
+    let most: Vec<u32> = [middle(h) * 2 for h in heights]
+    let out: Vec<Group> = [Group { place: NOWHERE, letters: NOWHERE, count: 0, level: true } for _ in heights]
+    let belongs: Vec<bool> = [groups[i] != NONE && all[i].high() <= most[groups[i].to_u64()] for i in 0..all.len()]
+    for i in 0..all.len() { if belongs[i] { let g = groups[i].to_u64(); out[g].place = out[g].place.with(all[i]); out[g].count += 1 } }
+    for i in 0..all.len() { if belongs[i] { let g = groups[i].to_u64(); let p = out[g].place; if all[i].t > p.t + 2 || all[i].b + 2 < p.b { out[g].level = false } } }
+    for g in 0..out.len() { out[g].letters = out[g].place }
+    // In a photo one shape leads to the next in all directions. A line of text stays about as high as its letters.
+    [out[g] for g in 0..out.len() if out[g].count > 0 && out[g].place.high() * 2 <= most[g] * 3]
+}
+
+/// The height that half of the letters do not reach.
+priv fn middle(heights: [u16; 74]) -> u32 {
+    let all: u32 = 0
+    for n in heights { all += n.to_u32() }
+    let seen: u32 = 0
+    for i in 0..74u64 { seen += heights[i].to_u32(); if seen * 2 >= all { return i.to_u32() } }
+    0
+}
+
+priv fn Strip.is_in(a: Strip, b: Strip) -> bool { a.l >= b.l && a.r <= b.r && a.t >= b.t && a.b <= b.b && a.high() * 3 < b.high() * 2 }
+
+/// Leaves out the sides of buttons: they look like two tall letters with a text between them.
+priv fn without_boxes(p: Light, all: Vec<Group>) -> Vec<Group> {
+    let near = Shelves.new(p)
+    for i in 0..all.len() { if all[i].count >= 2 { near.put(all[i].place.t, all[i].place.t, i) } }
+    let out: Vec<Group> = Vec.new()
+    for b in all {
+        let box = false
+        if b.level { for y in b.place.t / SHELF..(b.place.b - 1) / SHELF + 1 { for k in near.rows[y.to_u64()] {
+            let a = all[k.to_u64()].place
+            if a.is_in(b.place) && a.b > b.place.t + b.place.high() / 2 { box = true }
+        } } }
+        if !box { out.push(b) }
+    }
+    out
+}
+
+/// True for bits of a big letter that were not joined with it.
+priv fn is_bit(all: Vec<Strip>, around: Shelves, s: Strip) -> bool {
+    for k in around.rows[(s.t / SHELF).to_u64()] { if s.is_in(all[k.to_u64()]) { return true } }
+    false
+}

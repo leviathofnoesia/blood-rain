@@ -1,0 +1,46 @@
+/// Some letters of Russian and Greek look the same as English ones. Which one it is, only the letters around it can say.
+namespace blood_rain.reading
+
+/// Pairs: the English letter and the one that looks like it.
+priv const TWINS: str = "AАBВEЕIІKКMМHНOОPРCСTТXХaаeеiіoоpрcсyуxхAΑBΒEΕZΖHΗIΙKΚMΜNΝOΟPΡTΤYΥXΧoοkк"
+
+priv fn is_foreign(c: u32) -> bool { c >= 0x370 && c < 0x530 }
+
+/// The English letter for one that only looks like it, or the other way round. Other letters stay.
+priv fn twin(letter: u32, to_english: bool) -> u32 {
+    let (english, i): (u32, u32) = (0, 0)
+    for c in std.text.chars(TWINS) {
+        let other: u32 = c
+        i += 1
+        if i % 2 == 1 { english = other; continue }
+        if to_english && other == letter { return english }
+        if !to_english && english == letter { return other }
+    }
+    letter
+}
+
+/// A word with one letter that only looks Russian or Greek would never be found by its name.
+fn one_alphabet(move line: str) -> str {
+    let (any, sure) = (false, false)
+    for c in std.text.chars(line) {
+        if is_foreign(c) { any = true; if twin(c, true) == c { sure = true } }
+    }
+    if !any { return line }
+    std.text.join([swapped(w, !sure || is_english(w)) for w in std.text.split(line, " ")], " ")
+}
+
+priv fn is_english(word: str) -> bool {
+    let (english, foreign) = (0u32, 0u32)
+    for c in std.text.chars(word) {
+        let n: u32 = c
+        if is_foreign(n) { foreign += 1 }
+        if n | 32 >= 97 && n | 32 <= 122 { english += 1 }
+    }
+    english >= foreign
+}
+
+priv fn swapped(word: str, to_english: bool) -> str {
+    let out = std.text.Builder.new()
+    for c in std.text.chars(word) { let _ = out.push_scalar(twin(c, to_english)) }
+    out.to_str()
+}

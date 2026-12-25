@@ -1,0 +1,304 @@
+/// Checks real input against a small window of its own. It moves the real pointer for a few seconds.
+/// "The person" is played with untagged events, which the hooks cannot tell from a real hand.
+namespace blood_rain.hands
+
+/// What the person does partway through, once `chars` have been typed or a drag has begun.
+@derive(Copy, Eq) enum Hand { Still, Bump, Push, Key, EscEsc, PushInDrag, OtherWindow, Ticker }
+
+struct Result { how: str, plans: u64, cards: u64, at_touch: u64, late: u64, micros: i64 }
+
+/// Pumps the window until the eyes report a screen, or 4 s pass.
+fn see(mut s: blood_rain.win.Shell, eyes: blood_rain.win.Eyes, moves: u64) -> Option<blood_rain.Screen> needs { blood_rain.win.Win32 } {
+    let out: Vec<blood_rain.Effect> = Vec.new()
+    let end = blood_rain.win.Win32.ticks() + 4000
+    if moves != 0 { eyes.look(moves, true) }
+    while blood_rain.win.Win32.ticks() < end {
+        s.turn(20, mut out)
+        if eyes.next() is .Some(x) { if moves == 0 || x.screen.moves == moves { return .Some(x.screen.clone()) } }
+    }
+    .None
+}
+
+/// The same control, found the way the brain finds it: by its name.
+fn finds(screen: blood_rain.Screen, name: str, at: blood_rain.Spot) -> bool {
+    let hit = screen.hit(.Named { name: name.clone() }, screen.grid)
+    if hit is .Some(h) { h.spot == at } else { false }
+}
+
+fn holds(w: Window, want: str) -> bool needs { Pad } {
+    let buf: Vec<u16> = Vec.new()
+    for _ in 0..2000u64 { buf.push(0) }
+    let n = Pad.read(w.note, 13, 2000, mut buf).to_u64()
+    buf.slice(0, n) == units(want)
+}
+
+fn length(w: Window) -> u64 needs { Pad } { Pad.send(w.note, 14, 0, 0).to_u64() }
+
+fn checked(h: u64) -> bool needs { Pad } { Pad.send(h, 0xF0, 0, 0) == 1 }
+
+/// The selection as start and end, packed the way Windows returns it.
+fn selection(w: Window) -> (u64, u64) needs { Pad } {
+    let v = Pad.send(w.note, 0xB0, 0, 0).to_u64()
+    (v & 0xFFFF, v >> 16)
+}
+
+fn person(events: Vec<blood_rain.win.Input>) needs { blood_rain.win.Win32 } {
+    let plain: Vec<blood_rain.win.Input> = Vec.new()
+    for e in events {
+        if e.kind == 0 { plain.push(blood_rain.win.Input { f: 0, ..e }) } else { plain.push(blood_rain.win.Input { e: 0, ..e }) }
+    }
+    let _ = blood_rain.win.Win32.send_input(plain.len().to_u32(), plain, 40)
+}
+
+fn nudge(dx: i32) needs { blood_rain.win.Win32 } {
+    person([blood_rain.win.Input { a: blood_rain.win.bits(dx), ..blood_rain.win.Input.mouse(blood_rain.win.MOVE, 0) }])
+}
+
+fn click(at: blood_rain.Spot) needs { blood_rain.win.Win32 } {
+    person([blood_rain.win.Input.jump(at), blood_rain.win.Input.mouse(blood_rain.win.LEFT_DOWN, 0), blood_rain.win.Input.mouse(blood_rain.win.LEFT_UP, 0)])
+}
+
+fn tap(code: u32) needs { blood_rain.win.Win32 } {
+    person([blood_rain.win.Input.key(code, false), blood_rain.win.Input.key(code, true)])
+}
+
+fn line(n: u64, op: blood_rain.Op, name: str) -> blood_rain.Line {
+    blood_rain.Line { n, op: op.clone(), at: .Named { name: name.clone() }, careful: false }
+}
+
+fn spot(n: u64, p: blood_rain.Spot) -> blood_rain.Line {
+    blood_rain.Line { n, op: .Click, at: .Point { x: p.x, y: p.y }, careful: false }
+}
+
+/// Plays screen, brain and person until the task ends, or until 2.5 s after the person steps in.
+fn play(mut s: blood_rain.win.Shell, eyes: blood_rain.win.Eyes, w: Window, plan: Vec<blood_rain.Line>, hand: Hand, say_yes: bool) -> Result needs { Pad, blood_rain.win.Win32 } {
+    let r = Result { how: "", plans: 0, cards: 0, at_touch: 0, late: 0, micros: 0 }
+    let out: Vec<blood_rain.Effect> = Vec.new()
+    let freq: i64 = 1
+    let _ = Pad.qpf(mut freq)
+    let used = hand == .Still || hand == .Ticker
+    let ticks: u64 = 0
+    let end = blood_rain.win.Win32.ticks() + 8000
+    let base = length(w)
+    s.tell(.On, mut out)
+    s.tell(.Words { early: false, same: false, typed: true }, mut out)
+    while r.how.is_empty() && blood_rain.win.Win32.ticks() < end {
+        let todo = std.mem.take(mut out)
+        for e in move todo {
+            match move e {
+                .Look { moves, acted } => eyes.look(moves, acted)
+                .Think { request, .. } => {
+                    r.plans += 1
+                    if r.plans == 1 {
+                        for l in plan { s.tell(.Planned { request, line: l.clone() }, mut out) }
+                        s.tell(.PlanEnd { request, rest: true }, mut out)
+                    } else { s.tell(.Quiet, mut out) }
+                }
+                .Show { card, .. } => {
+                    r.cards += 1
+                    s.tell(if say_yes { .Yes { card } } else { .No }, mut out)
+                }
+                .Rest { text } => { if r.how.is_empty() { r.how = if text.is_empty() { "Done" } else { text.clone() } } }
+                _ => ()
+            }
+        }
+        if hand == .Ticker {
+            ticks += 1
+            let _ = Pad.set_text(w.hidden, 12, 0, wide("$ticks $ticks $ticks"))
+        }
+        s.turn(20, mut out)
+        while eyes.next() is .Some(x) { s.tell(.Saw { screen: x.screen.clone() }, mut out) }
+        let ready = if hand == .PushInDrag { s.holding && s.next > 8 } else { length(w) >= base + 40 }
+        if !used && ready {
+            used = true
+            let t0: i64 = 0
+            let t1: i64 = 0
+            let _ = Pad.qpc(mut t0)
+            match hand {
+                .Bump => nudge(2)
+                .Push => nudge(12)
+                .PushInDrag => nudge(12)
+                .Key => tap(135)
+                .EscEsc => { tap(27); tap(27) }
+                .OtherWindow => { let _ = Pad.front(w.other) }
+                .Still | .Ticker => ()
+            }
+            s.turn(0, mut out)
+            let _ = Pad.qpc(mut t1)
+            r.micros = (t1 - t0) * 1000000 / freq
+            r.at_touch = length(w)
+        }
+    }
+    // Anything still arriving after the end would show up here.
+    let stop = blood_rain.win.Win32.ticks() + 150
+    let before = length(w)
+    while blood_rain.win.Win32.ticks() < stop { s.turn(10, mut out) }
+    r.late = length(w) - before
+    eyes.look(0, false)
+    if r.how.is_empty() { r.how = "timed out" }
+    s.tell(.Off, mut out)
+    r
+}
+
+fn clear(w: Window) needs { Pad } { let _ = Pad.send(w.note, 12, 0, 0) }
+
+fn main() -> u8 needs { std.sys.Stdio } {
+    provide { std.Unsafe } { provide { std.tasks.PoolTasks, Pad, blood_rain.win.Win32, blood_rain.win.Gdi, blood_rain.win.Com, blood_rain.win.Frames } { run() } }
+}
+
+fn say(mut bad: u64, ok: bool, what: str) needs { std.sys.Stdio } {
+    if !ok { bad += 1 }
+    std.sys.Stdio.eprintln("${if ok { "PASS" } else { "FAIL" }}  $what")
+}
+
+/// Reading: names, places, focus, and what counts as a change.
+fn reads(mut bad: u64, mut s: blood_rain.win.Shell, eyes: blood_rain.win.Eyes, w: Window) needs { std.sys.Stdio, Pad, blood_rain.win.Win32 } {
+    let .Some(a) = see(mut s, eyes, 1) else { say(mut bad, false, "sees the window in front"); return }
+    say(mut bad, a.window == w.root && finds(a, "Blood Rain test", middle(w.root)), "sees the window in front")
+    say(mut bad, finds(a, "Search note", middle(w.note)) && finds(a, "Option", middle(w.option)) && finds(a, "Delete...", middle(w.delete)), "finds controls by name at the right pixel")
+    let absent = a.controls.filter { c => c.name == "Hidden" || c.name == "Disabled" }
+    say(mut bad, absent.is_empty(), "leaves out hidden and disabled controls")
+    say(mut bad, a.hit(.Named { name: "Twice" }, a.grid).is_none(), "refuses a name that two controls share")
+
+    click(middle(w.note))
+    let .Some(b) = see(mut s, eyes, 2) else { say(mut bad, false, "sees the text cursor"); return }
+    let focused = b.controls.filter { c => c.id == b.focus && c.name == "Search note" }
+    say(mut bad, focused.len() == 1, "knows which box has the keyboard")
+    // The text cursor blinks about twice a second.
+    let end = blood_rain.win.Win32.ticks() + 2000
+    let (last, count) = (b.print, 0u64)
+    let out: Vec<blood_rain.Effect> = Vec.new()
+    while blood_rain.win.Win32.ticks() < end {
+        s.turn(20, mut out)
+        if eyes.next() is .Some(x) { last = x.screen.print; count += 1 }
+    }
+    say(mut bad, last == b.print, "a blinking text cursor is not a change ($count looks)")
+
+    let _ = Pad.show(w.hidden, 5)
+    let t = blood_rain.win.Win32.ticks()
+    let found = false
+    while !found && blood_rain.win.Win32.ticks() < t + 3000 {
+        if see(mut s, eyes, 0) is .Some(x) { found = x.print > last && finds(x, "Hidden", middle(w.hidden)) } else { break }
+    }
+    say(mut bad, found, "reports a new control without being asked (${blood_rain.win.Win32.ticks() - t} ms)")
+    let _ = Pad.show(w.hidden, 0)
+    eyes.look(0, false)
+}
+
+/// Acting, each time on what the eyes really saw.
+fn acts(mut bad: u64, mut s: blood_rain.win.Shell, eyes: blood_rain.win.Eyes, w: Window) needs { std.sys.Stdio, Pad, blood_rain.win.Win32 } {
+    let long = ""
+    for _ in 0..40u64 { long.push("0123456789") }
+    let was_at = blood_rain.win.Point { x: 0, y: 0 }
+    let _ = blood_rain.win.Win32.cursor(mut was_at)
+    let r = play(mut s, eyes, w, [line(1, .Click, "Option")], .Still, false)
+    let p = blood_rain.win.Point { x: 0, y: 0 }
+    let _ = blood_rain.win.Win32.cursor(mut p)
+    let stays = p.x == was_at.x && p.y == was_at.y
+    say(mut bad, checked(w.option) && stays && r.how == "Done", "a click lands, and the pointer of the person stays where it was (${r.how})")
+
+    r = play(mut s, eyes, w, [line(2, .Click, "Delete...")], .Still, false)
+    say(mut bad, !checked(w.delete) && r.cards == 1, "refused risky click sends nothing (${r.how})")
+    r = play(mut s, eyes, w, [line(3, .Click, "Delete...")], .Still, true)
+    say(mut bad, checked(w.delete) && r.cards == 1, "approved risky click goes through (${r.how})")
+
+    r = play(mut s, eyes, w, [line(4, .Type { text: "Hi W\u{f6}rld \u{1f642} 1+1=2\nnext", replace: false }, "Search note")], .Still, true)
+    say(mut bad, holds(w, "Hi W\u{f6}rld \u{1f642} 1+1=2\r\nnext"), "types accents, emoji and new lines (${r.how})")
+    r = play(mut s, eyes, w, [line(5, .Key { chord: "home" }, "Search note")], .Still, true)
+    let (a, _) = selection(w)
+    say(mut bad, a == length(w) - 4, "a key goes to the focused box ($a)")
+    r = play(mut s, eyes, w, [line(9, .Key { chord: "space" }, "Option")], .Still, true)
+    say(mut bad, r.plans == 2 && r.cards == 0 && checked(w.option), "a key for a box without the keyboard is not sent (${r.plans} plans)")
+    r = play(mut s, eyes, w, [line(6, .Key { chord: "nokey" }, "Search note")], .Still, true)
+    say(mut bad, r.plans == 2, "an unknown key is reported, not guessed (${r.plans} plans)")
+
+    // One corner never holds still, like a spinner or a video.
+    let _ = Pad.show(w.hidden, 5)
+    let was = checked(w.option)
+    r = play(mut s, eyes, w, [spot(10, middle(w.option))], .Ticker, true)
+    say(mut bad, checked(w.option) != was && r.how == "Done", "a spot can be clicked while another corner moves (${r.how})")
+    r = play(mut s, eyes, w, [spot(11, middle(w.hidden))], .Ticker, true)
+    say(mut bad, r.plans == 2 && r.cards == 0, "a spot that never holds still is not clicked (${r.plans} plans)")
+    let _ = Pad.show(w.hidden, 0)
+
+    clear(w)
+    r = play(mut s, eyes, w, [line(7, .Type { text: "drag over this text", replace: false }, "Search note"), line(8, .Drag { to: .Named { name: "Option" } }, "Search note")], .Still, true)
+    say(mut bad, r.how == "Done" && blood_rain.win.Win32.key_state(1) >= 0, "drag finishes with the button up (${r.how})")
+
+    let hands: [Hand; 4] = [.Push, .Key, .EscEsc, .OtherWindow]
+    let names = ["pushing the mouse", "pressing a key", "Esc twice", "another window taking focus"]
+    for i in 0..4u64 {
+        clear(w)
+        r = play(mut s, eyes, w, [line(20 + i, .Type { text: long.clone(), replace: false }, "Search note")], hands[i], true)
+        let n = length(w)
+        let stopped = n >= 40 && n < 400 && n == r.at_touch && r.late == 0
+        let how = if hands[i] == .EscEsc { r.how == "Stopped" && r.plans == 1 } else { r.plans == 2 }
+        // Focus loss is noticed at the next piece, so it may count one turn later.
+        say(mut bad, stopped && how, "${names[i]} stops typing at $n of 400 (${r.micros} us, ${r.how}, ${r.plans} plans)")
+    }
+    // The last check left another window in front.
+    click(middle(w.hidden))
+    clear(w)
+    r = play(mut s, eyes, w, [line(30, .Type { text: long.clone(), replace: false }, "Search note")], .Bump, true)
+    say(mut bad, length(w) == 400 && r.how == "Done", "a 2 pixel bump does not stop it (${length(w)} of 400)")
+    r = play(mut s, eyes, w, [line(31, .Drag { to: .Named { name: "Option" } }, "Search note")], .PushInDrag, true)
+    say(mut bad, r.micros > 0 && r.plans == 2 && blood_rain.win.Win32.key_state(1) >= 0, "taking over mid-drag releases the button (${r.micros} us)")
+
+}
+
+fn run() -> u8 needs { std.sys.Stdio, std.tasks.Tasks, std.Unsafe, Pad, blood_rain.win.Win32, blood_rain.win.Gdi, blood_rain.win.Com, blood_rain.win.Frames } {
+    let .Some(s) = blood_rain.win.Shell.new() else { std.sys.Stdio.eprintln("no hooks"); return 2 }
+    // Wait for a quiet moment, so the test does not fight a real hand.
+    let give_up = blood_rain.win.Win32.ticks() + 25000
+    loop {
+        let l = LastInput { size: 8, time: 0 }
+        let _ = Pad.last_input(mut l)
+        let now = blood_rain.win.Win32.ticks()
+        if (now & 0xFFFFFFFF) >= l.time.to_u64() + 1500 { break }
+        if now > give_up { std.sys.Stdio.eprintln("the computer is in use, not testing"); s.close(); return 2 }
+        let _ = blood_rain.win.Win32.wait(0, 0, 0, 100, 0)
+    }
+    let home = blood_rain.win.Point { x: 0, y: 0 }
+    let _ = blood_rain.win.Win32.cursor(mut home)
+    let front = blood_rain.win.Win32.foreground()
+    let w = open()
+    let covered = false
+    for h in [w.note, w.option, w.delete, w.hidden] { if blood_rain.win.root_at(middle(h)) != w.root { covered = true } }
+    let bad: u64 = 0
+    if covered { std.sys.Stdio.eprintln("something covers the test window, not testing") } else {
+        let eyes = blood_rain.win.Eyes.new()
+        let searches: std.sync.Channel<blood_rain.win.Search> = std.sync.Channel.unbounded()
+        let points: std.sync.Channel<blood_rain.win.Pointed> = std.sync.Channel.unbounded()
+        scope {
+            let asks = eyes.asks
+            let seen = eyes.seen
+            let home_thread = eyes.home
+            let shots = eyes.shots
+            let finds = eyes.finds
+            let watching = fork { blood_rain.win.watch(asks, shots, searches, points, finds, home_thread) }
+            let reading = fork { blood_rain.win.read(shots, seen, home_thread) }
+            // A click by the person brings the window to the front, as it would in real use.
+            click(middle(w.hidden))
+            reads(mut bad, mut s, eyes, w)
+            acts(mut bad, mut s, eyes, w)
+            eyes.shut()
+            // The reader may still be asking our own window, and only this thread can answer for it.
+            let stop = blood_rain.win.Win32.ticks() + 1500
+            let nothing: Vec<blood_rain.Effect> = Vec.new()
+            while blood_rain.win.Win32.ticks() < stop { s.turn(10, mut nothing) }
+            std.tasks.Task.join_ok(move watching)
+            say(mut bad, std.tasks.Task.join_ok(move reading), "the screen reader started and stopped")
+        }
+        blood_rain.win.Eyes.release(move eyes)
+        std.sync.Channel.release(move searches)
+        std.sync.Channel.release(move points)
+    }
+    let task = Pad.find(wide("TaskManagerWindow"), 0)
+    if task != 0 { std.sys.Stdio.eprintln("INFO  Task Manager is open, reachable=${blood_rain.win.can_reach(task)}") }
+    s.close()
+    let _ = Pad.destroy(w.root)
+    let _ = Pad.destroy(w.other)
+    let _ = blood_rain.win.Win32.send_input(1, [blood_rain.win.Input.jump(blood_rain.Spot { x: home.x, y: home.y })], 40)
+    let _ = Pad.front(front)
+    if covered { 2 } else if bad == 0 { 0 } else { 1 }
+}

@@ -1,0 +1,70 @@
+/// Unpacks what the network has learned.
+namespace blood_rain.reading
+
+/// The numbers of one layer after the other. Each sum has its own scale and one small number for each weight.
+struct Packed { bytes: Vec<u8>, at: u64 }
+
+fn Packed.new(text: str) -> Packed { Packed { bytes: std.enc.base64_decode_vec(text, .Standard) ?? Vec.new(), at: 0 } }
+
+priv fn Packed.f32(mut p: Packed) -> f32 {
+    let v: u32 = 0
+    for k in 0..4u64 { v |= p.bytes[p.at + k].to_u32() << (k * 8).to_u32() }
+    p.at += 4
+    std.f32.from_bits(v)
+}
+
+/// The weights of `out` sums, each of `each` numbers, in the order in which `Layer.run` wants them.
+fn Packed.layer(mut p: Packed, each: u64, parts: u64, out: u64) -> Layer {
+    let room = (out + 15) / 16 * 16
+    let l = Layer { each, parts, out: room, weights: Vec.filled(each * room, 0.0), plus: Vec.filled(room, 0.0) }
+    for o in 0..out {
+        l.plus[o] = p.f32()
+        let scale = p.f32()
+        for k in 0..each { l.weights[(o / 16 * each + k) * 16 + o % 16] = p.small(k) * scale }
+        p.at += each
+    }
+    l
+}
+
+priv fn Packed.small(p: Packed, k: u64) -> f32 { let v = p.bytes[p.at + k].to_i32(); (if v > 127 { v - 256 } else { v }).to_f32() }
+
+priv fn Packed.along(mut p: Packed, wide: u64) -> Along {
+    let (near, plus): (Vec<f32>, Vec<f32>) = (Vec.filled(7 * wide, 0.0), Vec.filled(wide, 0.0))
+    for o in 0..wide {
+        plus[o] = p.f32()
+        let scale = p.f32()
+        for k in 0..7u64 { near[k * wide + o] = p.small(k) * scale }
+        p.at += 7
+    }
+    Along { near: move near, plus: move plus, mix: p.layer(wide, 1, wide) }
+}
+
+/// `deep` are the numbers of each dot, and then of each place after each step down. `rows` are left at the end.
+fn Packed.body(mut p: Packed, deep: [u64; 4], rows: u64, wide: u64, steps: u64) -> Body {
+    let down: Vec<Layer> = [p.layer(9 * deep[i], 3, deep[i + 1]) for i in 0..3u64]
+    let first = p.layer(3 * rows * deep[3], 1, wide)
+    let along: Vec<Along> = [p.along(wide) for _ in 0..steps]
+    Body { down: move down, first: move first, along: move along }
+}
+
+pub fn Net.learned() -> Net {
+    let p = Packed.new(LEARNED)
+    let signs: Vec<u32> = Vec.new()
+    for c in SIGNS.chars() { let sign: u32 = c; signs.push(sign) }
+    let body = p.body([1, 16, 32, 48], TALL / 8, 128, 4)
+    let last = p.layer(128, 1, signs.len() + 1)
+    Net { signs: move signs, body: move body, last: move last }
+}
+
+/// The text of a line. Empty if nothing on it is a text.
+fn Net.text_of(n: Net, said: Said) -> Text {
+    let out = std.text.Builder.new()
+    let (first, last, before) = (said.w, 0u64, 0u32)
+    for x in 0..said.w {
+        let s = said.signs[x]
+        if s != 0 && s != before { let _ = out.push_scalar(n.signs[s.to_u64() - 1]) }
+        if s != 0 { first = std.num.min(first, x); last = x }
+        before = s
+    }
+    Text { says: one_alphabet(std.text.trim(out.to_str())), first, last }
+}

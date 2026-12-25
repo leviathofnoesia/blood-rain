@@ -1,0 +1,117 @@
+/// The film about Blood Rain. Every dot and every sound comes from this package; FFmpeg only unpacks the recordings and packs the film (see `render.py`).
+namespace blood_rain_film
+
+const USAGE: str = "usage: film [hype] plan | film [hype] sound OUT.wav CLICKS | film [hype] frames FROM TO < recordings > film, both as raw dots"
+/// Frames drawn at once. Each one holds 8 MB, and the same again if it shows a recording.
+const BATCH: u64 = 12
+
+/// The shot at second `now`, its number, when it began, and how long it is.
+fn at(now: f32) -> (Shot, u64, f32, f32) {
+    let all = shots()
+    let begin: f32 = 0.0
+    for i in 0..all.len() {
+        if now < begin + all[i].1 || i + 1 == all.len() { return (all[i].0, i, begin, all[i].1) }
+        begin += all[i].1
+    }
+    (.End, 0, begin, 1.0)
+}
+
+fn second(n: u64) -> f32 { timeline.to_secs_f32(timeline.frame_to_ns(n, timeline.Fps(FPS))) }
+
+/// One frame. `raw` is the picture of the recording, if the shot has one.
+fn frame(f: Fonts, n: u64, raw: Vec<u8>) -> Layer {
+    let l = Layer.new()
+    let now = second(n)
+    let (shot, i, begin, long) = at(now)
+    let t = now - begin
+    let (gx, gy, light, wetness): (f32, f32, f32, f32) = match shot {
+        .Arena => (960.0, 480.0, 0.85, 0.28), .Title => (1575.0, 520.0, 1.0, 1.0), .Name | .End => (1575.0, 520.0, 1.0, 1.0), .Clip(_) => (960.0, 480.0, 0.85, 0.28), .Meet => (1450.0, 520.0, 1.25, 0.55), .Homes | .How => (960.0, 520.0, 0.95, 0.35), _ => (1500.0, 200.0, 0.8, 0.35),
+    }
+    dark(mut l, gx, gy, light * (1.0 + 0.10 * std.f32.exp(-5.0 * (now / BEAT).fract())), n)
+    rain(mut l, now, wetness)
+    match shot {
+        .Title => title(f, mut l, t), .Name => name(f, mut l, t), .Clip(k) => clip(f, mut l, k, t, raw), .Arena => arena(f, mut l, t, raw), .Chart => chart(f, mut l, t), .Meet => meet(f, mut l, t),
+        .How => how(f, mut l, t), .Race => race(f, mut l, t), .Parts => parts(f, mut l, t), .Homes => homes(f, mut l, t), .Numbers => numbers(f, mut l, t), .End => ending(f, mut l, t),
+    }
+    let all = shots()
+    if i > 0 && t < HALF && is_wiped(all[i - 1].0, shot) { curtain(mut l, 0.5 + t / HALF * 0.5, i) }
+    if i + 1 < all.len() && t > long - HALF && is_wiped(shot, all[i + 1].0) { curtain(mut l, 0.5 - (long - t) / HALF * 0.5, i + 1) }
+    // It ends in the dark.
+    let out = ramp(seconds() - 0.45, seconds() - 0.05, now)
+    if out > 0.0 { for y in 0..H { for x in 0..W { l.dot(x, y, Color { r: 0.0, g: 0.0, b: 0.0 }, out) } } }
+    move l
+}
+
+/// If frame `n` shows a recording.
+fn is_taken(hype: bool, n: u64) -> bool { if hype { cut_at(cuts(), second(n)).is_some() } else { take_of(at(second(n)).0).is_some() } }
+
+fn frames(hype: bool, from: u64, to: u64) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let f = Fonts { bold: Font.parse(std.sys.Fs.read("fonts/Geist-Bold.ttf")?), plain: Font.parse(std.sys.Fs.read("fonts/Geist-Medium.ttf")?) }
+    let size = SHOT_W * SHOT_H * 4
+    let waiting = std.bytes.Bytes.new()
+    let next = from
+    while next < to {
+        let batch: Vec<(u64, Vec<u8>)> = []
+        for n in next..std.num.min(next + BATCH, to) {
+            let raw: Vec<u8> = []
+            if is_taken(hype, n) {
+                while waiting.len() < size { if std.sys.Stdio.read_in(mut waiting)? == 0 { break } }
+                let have = waiting.view_of()
+                if have.len() >= size {
+                    raw = have[0..size].to_vec()
+                    let rest = have[size..have.len()].to_vec()
+                    waiting.clear()
+                    waiting.push_bytes(rest)
+                }
+            }
+            batch.push((n, move raw))
+        }
+        let done = std.tasks.par_map(batch) { b => if hype { hype_frame(f, b.0, b.1.clone()) } else { frame(f, b.0, b.1.clone()) } }
+        for l in done { std.sys.Stdio.write_out(l.canvas.pixels)? }
+        next += BATCH
+    }
+}
+
+/// The clicks of the arena, one on each line: how many seconds after the clock hit 0, and how far to the right it was, from 0 to 1.
+fn clicks_of(file: Vec<u8>) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    for row in (std.bytes.to_str(file) ?? "").split("\n") {
+        let two = row.trim().split(" ")
+        if two.len() == 2 { out.push((arena_take().wake.to_f64() + (std.num.parse_f64(two[0]) ?? 0.0), std.num.parse_f64(two[1]) ?? 0.5)) }
+    }
+    out
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let all_args = std.os.args()
+        // The second film has the same commands.
+        let hype = all_args.len() > 0 && all_args[0] == "hype"
+        let args = if hype { all_args[1..all_args.len()].to_vec() } else { all_args.clone() }
+        try {
+            if hype && args.len() == 1 && args[0] == "plan" {
+                // For `render.py`: the frames of the edit, and then each cut with its first second and its frames.
+                std.sys.Stdio.write_out(std.bytes.of_str("${(hype_seconds() * FPS.to_f32()).round().to_u64()}\n"))?
+                for c in cuts() { std.sys.Stdio.write_out(std.bytes.of_str("${c.file} ${c.from} ${(c.beats * TICK * FPS.to_f32()).round().to_u64()}\n"))? }
+            } else if args.len() == 1 && args[0] == "plan" {
+                // For `render.py`: the frames of the film, and then each recording with its first second and its number of frames.
+                let total = (seconds() * FPS.to_f32()).round().to_u64()
+                std.sys.Stdio.write_out(std.bytes.of_str("$total\n"))?
+                let all = takes()
+                let count: Vec<u64> = Vec.filled<u64>(all.len(), 0)
+                let first: Vec<u64> = Vec.filled<u64>(all.len(), 0)
+                for n in 0..total { if take_of(at(second(n)).0) is .Some(k) { if count[k] == 0 { first[k] = n }; count[k] += 1 } }
+                for k in 0..all.len() { std.sys.Stdio.write_out(std.bytes.of_str("${all[k].name} ${all[k].from} ${count[k]} ${first[k]}\n"))? }
+            } else if args.len() == 3 && args[0] == "sound" {
+                let clicks = clicks_of(std.sys.Fs.read(args[2])?)
+                std.sys.Fs.write(args[1], if hype { hype_score(clicks) } else { score(clicks) })?
+            } else if args.len() == 3 && args[0] == "frames" {
+                frames(hype, std.num.parse_u64(args[1])?, std.num.parse_u64(args[2])?)?
+            } else { std.sys.Stdio.eprintln(USAGE); return 2 }
+            0
+        } catch {
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("$kind: $path"); 1 }
+            std.Malformed { .. } | std.Overflow => { std.sys.Stdio.eprintln(USAGE); 2 }
+        }
+    }
+}

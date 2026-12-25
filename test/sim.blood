@@ -1,0 +1,150 @@
+/// Drives the real session over stdin and stdout so Tear can play the person, screen and brain.
+/// One command per line in, one JSON report per line out. Never part of the shipped program.
+namespace blood_rain.sim
+
+@derive(std.Json)
+struct Did { kind: str, id: u64, n: u64, window: u64, control: u64, to: u64, order: u64, text: str }
+
+@derive(std.Json)
+struct Report { hands: str, on: bool, rest: bool, due: i64, effects: Vec<Did> }
+
+fn target(s: str) -> blood_rain.Target {
+    if s.starts_with("@") { return .Point { x: (std.num.parse_u64(s[1..s.len()]) ?? 0).to_i32(), y: 5 } }
+    .Named { name: if s == "-" { "" } else { s.clone() } }
+}
+
+fn num(w: Vec<str>, i: u64) -> u64 { if i < w.len() { std.num.parse_u64(w[i]) ?? 0 } else { 0 } }
+
+fn key(chord: str) -> blood_rain.Op { .Key { chord: chord.clone() } }
+
+fn order(name: str, when: blood_rain.When, task: blood_rain.Task, times: u64) -> blood_rain.Op {
+    .Order { order: blood_rain.Order { name: name.clone(), when: when.clone(), task: task.clone(), times } }
+}
+
+/// The kinds of lines that Tear can write.
+fn op(kind: str, end: str) -> blood_rain.Op {
+    let look = blood_rain.Look { colour: 255, w: 30, h: 30 }
+    let each: blood_rain.When = .Every { ms: 200 }
+    match kind {
+        "click" => .Click
+        "type" => .Type { text: "hi", replace: false }
+        "enter" => key("enter")
+        "left" => key("left")
+        "drag" => .Drag { to: target(end) }
+        "switch" => .Switch { note: "" }
+        "say" => .Say { text: "hi" }
+        "ring" => .Draw { mark: blood_rain.Mark { id: "a", shape: "ring", points: Vec.new(), text: "", colour: 0, size: 4 } }
+        "sight" => order("sight", .Sight { thing: .Like { look } }, .Click { button: "left" }, 0)
+        "sight2" => order("sight", .Sight { thing: .Meant { words: ["x"] } }, .Click { button: "left" }, 2)
+        "beat" => order("beat", each, .Keys { chords: ["left", "down"] }, 0)
+        "beatenter" => order("beat", each, .Keys { chords: ["enter"] }, 0)
+        "beatclick" => order("beat", each, .Click { button: "left" }, 0)
+        "text" => order("text", .Text { text: "Search" }, .Keys { chords: ["left"] }, 0)
+        "turns" => order("turns", .Turns { state: "x" }, .Click { button: "left" }, 0)
+        "wake" => order("wake", .Change, .Think { about: "x" }, 0)
+        "end" => .EndOrder { name: "" }
+        _ => .Say { text: "?" }
+    }
+}
+
+fn event(w: Vec<str>) -> blood_rain.Event {
+    match w[0] {
+        "on" => .On
+        "off" => .Off
+        "words" => .Words { early: num(w, 2) == 1, same: num(w, 3) == 1, typed: num(w, 4) == 1 }
+        "chose" => .Chose
+        "quiet" => .Quiet
+        "touch" => .Touch
+        "yes" => .Yes { card: num(w, 2) }
+        "no" => .No
+        "did" => .Did { act: num(w, 2), ok: num(w, 3) == 1 }
+        "broke" => .Broke { request: num(w, 2) }
+        "end" => .PlanEnd { request: num(w, 2), rest: num(w, 3) == 1 }
+        "garbled" => .Garbled { request: num(w, 2), call: "x" }
+        "found" => .Found { order: num(w, 2), window: num(w, 3), at: blood_rain.Spot { x: num(w, 4).to_i32(), y: 5 }, seen: num(w, 5) }
+        "unsure" => .Unsure { order: num(w, 2) }
+        "judged" => .Judged { order: num(w, 2), yes: num(w, 3) == 1, sure: num(w, 4) == 1 }
+        // line <now> <request> <n> <kind> <name|@x|-> <careful> <drag end>
+        "line" => .Planned { request: num(w, 2), line: blood_rain.Line { n: num(w, 3), op: op(w[4], w[7]), at: target(w[5]), careful: num(w, 6) == 1 } }
+        // saw <now> <moves> <window> <print> <near> <far> <focus> <id:name:x> ...
+        // The grid is one row of tiles. `far` marks the ones from x = 320 on. Controls are 10 by 10, in one row.
+        "saw" => {
+            let controls: Vec<blood_rain.Control> = Vec.new()
+            for i in 8..w.len() {
+                let c = w[i].split(":")
+                controls.push(blood_rain.Control { id: num(c, 0), kind: if num(c, 0) == num(w, 3) { "window" } else if c[1] == "Mail" { blood_rain.BEHIND } else if c[1] == "Search" { "box" } else { "button" }, name: c[1].clone(), x: (num(c, 2)).to_i32(), y: 0, w: if c[1] == "Mail" { 0 } else { 10 }, h: 10 })
+            }
+            let marks: Vec<u64> = Vec.new()
+            for i in 0..40u64 { marks.push(num(w, if i < 10 { 5 } else { 6 })) }
+            let grid = blood_rain.Grid { x: 0, y: 0, across: 40, marks: move marks }
+            .Saw { screen: blood_rain.Screen { moves: num(w, 2), window: num(w, 3), print: num(w, 4), focus: num(w, 7), grid: move grid, controls: move controls } }
+        }
+        _ => .Tick
+    }
+}
+
+/// What the fast model was asked for each request, so that Tear can answer late.
+struct Asked { request: u64, question: blood_rain.Question }
+
+/// quick <now> <request> <n> <index of the control> <here>. Plays the fast model's answer through the real code.
+fn quick(mut c: blood_rain.Session, asked: Vec<Asked>, w: Vec<str>, mut out: Vec<blood_rain.Effect>, mut effects: Vec<Did>) {
+    for a in asked {
+        if a.request != num(w, 2) { continue }
+        let sure = if num(w, 5) == 1 { "0.9" } else { "0.3" }
+        let text = "{\"next\":{\"choice\":\"c${num(w, 4)}\",\"confidence\":0.9},\"here\":{\"noul\":$sure},\"kind\":{\"probabilities\":{\"use\":0.9}}}"
+        let answer = std.json.Value.parse(text) catch { std.json.Bad { .. } => return }
+        let .Some(name) = a.question.pick(answer) else { return }
+        effects.push(Did { kind: "picked", id: a.request, n: num(w, 3), window: 0, control: 0, to: 0, order: 0, text: name.clone() })
+        let plan = blood_rain.one_click(a.request, num(w, 3), name)
+        for e in move plan { c.handle(num(w, 1), move e, mut out) }
+    }
+}
+
+fn told(e: blood_rain.Effect) -> Did {
+    let none = Did { kind: "", id: 0, n: 0, window: 0, control: 0, to: 0, order: 0, text: "" }
+    match e {
+        .Look { moves, .. } => Did { kind: "look", id: moves, ..none }
+        .Watch { seeks } => { let s = ""; for x in seeks { s.push("${x.order}:${x.window} ") }; Did { kind: "watch", n: seeks.len(), text: move s, ..none } }
+        .Think { request, why } => Did { kind: "think", id: request, text: "$why", ..none }
+        .Judge { order, .. } => Did { kind: "judge", order, ..none }
+        .Cancel { request } => Did { kind: "cancel", id: request, ..none }
+        .Act { act, line, place, order, .. } => Did { kind: "act", id: act, n: line.n, window: place.window, control: place.control, to: place.to, order, text: line.in_words(.None) }
+        .Tell { line, around } => Did { kind: "tell", n: line.n, control: if around is .Some(x) { x.id } else { 0 }, text: line.in_words(.None), ..none }
+        .Halt => Did { kind: "halt", ..none }
+        .Show { card, line, name, .. } => Did { kind: "show", id: card, n: line.n, text: name.clone(), ..none }
+        .Hide => Did { kind: "hide", ..none }
+        .Note { text } => Did { kind: "note", text: text.clone(), ..none }
+        .Rest { text } => Did { kind: "rest", text: text.clone(), ..none }
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let c = blood_rain.Session.new()
+    let asked: Vec<Asked> = Vec.new()
+    let q = blood_rain.Quick.new()
+    let pending = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut pending)? > 0 {
+        let text = pending.to_str() ?? ""
+        pending.clear()
+        let lines = text.split("\n")
+        for i in 0..lines.len() {
+            // The last piece has no newline yet. Keep it for the next read.
+            if i + 1 == lines.len() { pending.push_str(lines[i]); break }
+            let w = lines[i].trim().split(" ")
+            if w[0] == "reset" { c = blood_rain.Session.new(); asked.clear() }
+            if w[0] == "words" || w[0] == "chose" { q = blood_rain.Quick.new() }
+            let out: Vec<blood_rain.Effect> = Vec.new()
+            let effects: Vec<Did> = Vec.new()
+            if w[0] == "quick" { quick(mut c, asked, w, mut out, mut effects) }
+            else if w[0] != "reset" { c.handle(num(w, 1), event(w), mut out) }
+            for e in out {
+                effects.push(told(e))
+                if e is .Act { line, .. } { q.ran(line) }
+                if e is .Think { request, why } { if c.screen is .Some(s) { asked.push(Asked { request, question: q.ask("go", blood_rain.Story.new(), s, why) }) } }
+            }
+            let due: i64 = if c.due() is .Some(t) { t.to_i64() } else { -1 }
+            let report = std.json.encode(Report { hands: "${c.hands}", on: c.on, rest: c.rest, due, effects: move effects })
+            std.sys.Stdio.write_out("$report\n")?
+        }
+    }
+}

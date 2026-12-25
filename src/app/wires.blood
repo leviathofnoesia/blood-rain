@@ -1,0 +1,81 @@
+/// The threads that do the slow work, and the channels between them and the desk.
+namespace blood_rain.app
+
+/// What the desk sends and gets.
+linear struct Wires {
+    eyes: blood_rain.win.Eyes
+    jobs: std.sync.Channel<blood_rain.win.Call>
+    questions: std.sync.Channel<blood_rain.win.Glimpse>
+    heard: std.sync.Channel<blood_rain.win.Heard>
+    said: std.sync.Channel<blood_rain.win.Said>
+}
+
+/// `open` is 1 while the ears listen. `wanted` is the request that the thinker should work on, or 0.
+struct Flags { wanted: std.sync.Atomic<u64>, open: std.sync.Atomic<u64> }
+
+/// How many threads ask the thinker. After a correction a new call does not wait for the old ones to let go.
+priv const THINKERS: u64 = 3
+
+/// Connects to the models, because the person is about to ask something.
+fn Wires.warm(w: Wires) { for _ in 0..THINKERS { let _ = w.jobs.send(.Warm) } }
+
+/// Runs the desk with all its threads, and ends the program when it is over.
+fn run(move desk: Desk, m: Models, once: str, parts: std.sync.Channel<blood_rain.win.KitAsk>, pressed: std.sync.Channel<blood_rain.win.Pressed>) -> u8 needs { std.sys.Stdio, Paper, Senses } {
+    let w = Wires { eyes: blood_rain.win.Eyes.new(), jobs: std.sync.Channel.unbounded(), questions: std.sync.Channel.unbounded(), heard: std.sync.Channel.unbounded(), said: std.sync.Channel.unbounded() }
+    let flags = Flags { wanted: std.sync.Atomic.new(0), open: std.sync.Atomic.new(0) }
+    let searches: std.sync.Channel<blood_rain.win.Search> = std.sync.Channel.unbounded()
+    let points: std.sync.Channel<blood_rain.win.Pointed> = std.sync.Channel.unbounded()
+    let clips: std.sync.Channel<blood_rain.Clip> = std.sync.Channel.unbounded()
+    let guesses: std.sync.Channel<blood_rain.Clip> = std.sync.Channel.unbounded()
+    scope {
+        // A thread can take a channel, but not a struct that holds one.
+        let asks = w.eyes.asks
+        let shots = w.eyes.shots
+        let seen = w.eyes.seen
+        let finds = w.eyes.finds
+        let home = w.eyes.home
+        let jobs = w.jobs
+        let questions = w.questions
+        let heard = w.heard
+        let said = w.said
+        let watching = fork { blood_rain.win.watch(asks, shots, searches, points, finds, home) }
+        let reading = fork { blood_rain.win.read(shots, seen, home) }
+        let first = fork { blood_rain.win.think(m.thinker, m.fast, jobs, heard, flags.wanted, home) }
+        let second = fork { blood_rain.win.think(m.thinker, m.fast, jobs, heard, flags.wanted, home) }
+        let third = fork { blood_rain.win.think(m.thinker, m.fast, jobs, heard, flags.wanted, home) }
+        let pointing = fork { blood_rain.win.point(m.fast, searches, points, heard, home) }
+        let judging = fork { blood_rain.win.judge(m.fast, questions, heard, home) }
+        // A server that listens along needs all sound in order. Else guesses go their own way, so none delays an end.
+        let along = blood_rain.win.is_along(m.ears)
+        let listening = fork { if along { blood_rain.win.listen(blood_rain.ALONG, clips, clips, said, flags.open, home) } else { blood_rain.win.listen(blood_rain.GUESS, clips, guesses, said, flags.open, home) } }
+        let writing = fork { if along { blood_rain.win.write_along(m.ears, clips, said, home) } else { blood_rain.win.write_down(m.ears, clips, said, home) } }
+        let guessing = fork { if !along { blood_rain.win.write_down(m.ears, guesses, said, home) } }
+        let done = desk.serve(w, flags, once, parts, pressed)
+        desk.shell.close()
+        desk.overlay.close()
+        // A stopped call can sit in the network for a minute. Nobody should wait for that, so Windows cleans up.
+        blood_rain.win.Win32.exit(if done { 0 } else { 1 })
+        // Never reached. The compiler wants to see that nothing is left over.
+        let _ = std.tasks.Task.join_ok(move reading)
+        std.tasks.Task.join_ok(move watching)
+        std.tasks.Task.join_ok(move first)
+        std.tasks.Task.join_ok(move second)
+        std.tasks.Task.join_ok(move third)
+        std.tasks.Task.join_ok(move pointing)
+        std.tasks.Task.join_ok(move judging)
+        std.tasks.Task.join_ok(move listening)
+        std.tasks.Task.join_ok(move writing)
+        std.tasks.Task.join_ok(move guessing)
+    }
+    let Wires { eyes, jobs, questions, heard, said } = move w
+    blood_rain.win.Eyes.release(move eyes)
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move questions)
+    std.sync.Channel.release(move heard)
+    std.sync.Channel.release(move said)
+    std.sync.Channel.release(move searches)
+    std.sync.Channel.release(move points)
+    std.sync.Channel.release(move clips)
+    std.sync.Channel.release(move guesses)
+    0
+}

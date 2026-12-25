@@ -1,0 +1,30 @@
+<!doctype html><html><head><meta charset=utf8><title>BR test grid</title><style>
+body{font:16px Segoe UI;margin:0;background:radial-gradient(90% 90% at 85% 10%,#3a0710,#0b0506 70%);color:#f6eeee;display:grid;place-items:center;height:100vh}canvas{border:1px solid #5a1a25}
+#top{display:flex;gap:32px;font-size:20px;margin:8px;font-variant-numeric:tabular-nums}</style></head><body><div>
+<div id=top><span>Clicks <b id=n>0</b></span><span>Average <b id=a>-</b></span><span>Left <b id=s>60</b></span></div>
+<canvas id=c width=640 height=640></canvas></div><script>
+// One drop of blood in a grid of 16 by 16. It moves as soon as it is clicked. The clock starts with the first click.
+// ?kind=shapes puts one odd thing between lookalikes at free places instead, for wording and things that no prompt knows.
+// A reaction is the time from the frame that shows the square to the click, measured by the page.
+const N=16,S=40,x=c.getContext('2d'),q=new URLSearchParams(location.search),T=+(q.get('s')||60)*1000
+const SHAPES=q.get('kind')==='shapes'
+let spots=[],at=-1,shown=0,first=0,times=[],miss=0,over=false,trail=[]
+addEventListener('pointerdown',e=>{if(at>=0&&!over){const r=c.getBoundingClientRect();trail.push([Date.now(),e.clientX,e.clientY,Math.round(r.left+(SHAPES?spots[0][0]:(at%N+.5)*S)),Math.round(r.top+(SHAPES?spots[0][1]:((at/N|0)+.5)*S))])}},true)
+// Beside the goal lie shapes that share its colour or its form.
+const [GOAL,...OTHERS]=q.get('goal')==='circle'?[['circle','#16a34a'],['square','#16a34a'],['triangle','#16a34a'],['circle','#dc2626'],['circle','#2563eb'],['square','#f97316'],['triangle','#7c3aed']]
+ :[['triangle','#f97316'],['circle','#f97316'],['square','#f97316'],['triangle','#2563eb'],['triangle','#16a34a'],['circle','#7c3aed'],['square','#16a34a']]
+function shape(k,c,X,Y){x.fillStyle=c;x.beginPath();if(k==='circle')x.arc(X,Y,20,0,7);if(k==='square')x.rect(X-20,Y-20,40,40);if(k==='triangle'){x.moveTo(X,Y-20);x.lineTo(X-20,Y+20);x.lineTo(X+20,Y+20)}x.fill()}
+function scatter(){spots=[];while(spots.length<7){const p=[30+Math.random()*580,30+Math.random()*580];if(spots.every(s=>Math.hypot(s[0]-p[0],s[1]-p[1])>70))spots.push(p)}}
+function draw(){if(SHAPES){x.fillStyle='#0b0506';x.fillRect(0,0,640,640);if(at>=0){OTHERS.forEach((o,i)=>shape(...o,...spots[i+1]));shape(...GOAL,...spots[0])}return}
+ x.fillStyle='#0b0506';x.fillRect(0,0,640,640);x.strokeStyle='#2c1217';x.beginPath();for(let i=0;i<=N;i++){x.moveTo(i*S,0);x.lineTo(i*S,640);x.moveTo(0,i*S);x.lineTo(640,i*S)}x.stroke()
+ if(at>=0){const X=(at%N+.5)*S,Y=(at/N|0)*S+S/2;x.fillStyle='#e0223a';x.beginPath();x.moveTo(X,Y-19);x.bezierCurveTo(X+4,Y-10,X+13,Y-3,X+13,Y+6);x.arc(X,Y+6,13,0,Math.PI);x.bezierCurveTo(X-13,Y-3,X-4,Y-10,X,Y-19);x.fill()
+  x.fillStyle='#ff9aa6';x.beginPath();x.ellipse(X-5,Y+5,2.5,5,.3,0,7);x.fill()}}
+function next(){let b;do b=Math.random()*N*N|0;while(b===at);at=b;if(SHAPES)scatter();draw();shown=0;requestAnimationFrame(t=>shown=performance.now())}
+c.onpointerdown=e=>{if(over||at<0)return;const t=performance.now(),k=SHAPES?(Math.abs(e.offsetX-spots[0][0])<=20&&Math.abs(e.offsetY-spots[0][1])<=20?at:-1):(e.offsetY/S|0)*N+(e.offsetX/S|0)
+ if(k!==at){miss++;return}
+ if(!first){first=t}else times.push(t-shown)
+ n.textContent=times.length;a.textContent=(times.reduce((p,v)=>p+v,0)/times.length|0)+' ms';next()}
+setInterval(()=>{if(!first||over)return;const left=T-(performance.now()-first);s.textContent=Math.max(0,left/1000|0)
+ if(left<=0){over=true;const z=[...times].sort((p,v)=>p-v);fetch('/log',{method:'POST',body:JSON.stringify({w:'grid',trail,n:times.length,seconds:T/1000,miss,avg:times.reduce((p,v)=>p+v,0)/times.length,p50:z[z.length/2|0],p95:z[z.length*.95|0],max:z.at(-1)})});at=-1;draw()}},100)
+next();fetch('/log',{method:'POST',body:JSON.stringify({w:'open',t:Date.now()})})
+</script></body></html>

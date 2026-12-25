@@ -1,0 +1,10 @@
+.blood/
+node_modules/
+build/
+*.exe
+*.pdb
+.tear-failures/
+__pycache__/
+
+# The films are too big for git. The main one is part of each release.
+film/*.mp4

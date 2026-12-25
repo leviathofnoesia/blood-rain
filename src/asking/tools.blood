@@ -1,0 +1,48 @@
+/// The tools of the thinker. The API enforces them, so an action is always a typed function call.
+namespace blood_rain
+
+priv const TARGET: str = """
+{"description":"Exact control name from the list, without its kind or quotes, or a point [x, y] on the picture.","anyOf":[{"type":"string"},{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2}]}
+"""
+
+/// The text must stay the same between calls, or the server cannot reuse its work on it.
+/// `helped` if there is a fast model that looks at pictures for orders.
+pub fn tools(helped: bool) -> str {
+    let t = std.text.trim(TARGET)
+    let out = "["
+    out.push(tool("click", "Click a control or a spot.", "\"target\":$t,\"button\":{\"type\":\"string\",\"enum\":[\"left\",\"double\",\"right\"]},$CAREFUL", "\"target\""))
+    out.push(",")
+    out.push(tool("drag", "Press at the first point, move along the others, and let go at the last. For drawing, sliders and moving things.", "\"from\":$t,\"to\":$t,$CAREFUL", "\"from\",\"to\""))
+    out.push(",")
+    out.push(tool("type", "Click target, then type text into it. Text that is already there stays, unless replace is true.", "\"target\":$t,\"text\":{\"type\":\"string\"},\"replace\":{\"type\":\"boolean\"},$CAREFUL", "\"target\",\"text\""))
+    out.push(",")
+    out.push(tool("key", "Press a key or chord, such as ctrl+a, left or enter. Without target it goes to the window.", "\"chord\":{\"type\":\"string\"},\"target\":$t,$CAREFUL", "\"chord\""))
+    out.push(",")
+    out.push(tool("scroll", "Scroll by notches of the wheel. Negative is down.", "\"notches\":{\"type\":\"integer\",\"minimum\":-50,\"maximum\":50},\"target\":$t", "\"notches\""))
+    out.push(",")
+    out.push(tool("switch_window", "Bring another open window to the front.", "\"window\":{\"type\":\"string\",\"description\":\"Exact name from the list of other windows.\"},\"remember\":{\"type\":\"string\",\"description\":\"Facts from this window that you need after the switch. You will not see it then.\"}", "\"window\",\"remember\""))
+    out.push(",")
+    out.push(tool("say", "Show a short text to the person. It goes away by itself.", "\"text\":{\"type\":\"string\"}", "\"text\""))
+    out.push(",")
+    out.push(tool("count", "Answer how many there are of something on the screen. The computer counts all that look like the one you point at, and shows text to the person.", "${if helped { "\"what\":{\"type\":\"string\",\"description\":\"Only for sees: the thing in a few words, so that nothing else fits.\"}," } else { "" }}\"like\":{\"type\":\"array\",\"items\":{\"type\":\"number\"},\"minItems\":2,\"maxItems\":2,\"description\":\"Point [x, y] on the picture, in the middle of one of the things.\"},\"text\":{\"type\":\"string\",\"description\":\"The answer, with {count} in place of the number.\"}", "\"like\",\"text\""))
+    out.push(",")
+    out.push(tool("draw", "Draw on top of the screen. It stays at its spot, even when the thing below moves. The same id replaces the old drawing, so use it to move, tick off, recolour or resize. This never changes the app below.", "\"id\":{\"type\":\"string\"},\"shape\":{\"type\":\"string\",\"enum\":[\"ring\",\"text\",\"line\",\"arrow\",\"box\"],\"description\":\"ring: around target. text: a label, at target or points[0]. line and arrow: through points. box: between two points.\"},\"target\":$t,\"points\":{\"type\":\"array\",\"items\":{\"type\":\"array\",\"items\":{\"type\":\"number\"},\"minItems\":2,\"maxItems\":2}},\"text\":{\"type\":\"string\"},\"colour\":{\"type\":\"string\",\"description\":\"#RRGGBB\"},\"size\":{\"type\":\"integer\",\"description\":\"Height of the text or width of the line, in pixels.\"}", "\"id\",\"shape\""))
+    out.push(",")
+    out.push(tool("show", "Put a ready-made part on the screen, which the person can use. The same id replaces it, so to change it send it again with all its items.", "\"id\":{\"type\":\"string\"},\"kind\":{\"type\":\"string\",\"enum\":[\"list\",\"choices\",\"timer\"],\"description\":\"list: things to tick off. choices: buttons, and a press tells you the answer. timer: counts down.\"},\"title\":{\"type\":\"string\",\"description\":\"A few words, or the question.\"},\"items\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"The things of a list, or the buttons. A few words each.\"},\"done\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"The items of a list that are ticked, with the same words.\"},\"seconds\":{\"type\":\"integer\",\"description\":\"Length of a timer.\"}", "\"id\",\"kind\",\"title\""))
+    out.push(",")
+    out.push(tool("erase", "Remove one drawing or part, or all of them if id is empty.", "\"id\":{\"type\":\"string\"}", "\"id\""))
+    out.push(",")
+    out.push(tool("order", "Leave a standing order. The computer itself then runs it at once, each time, much faster than you can answer. Use it for anything that repeats, moves, has a rhythm, or must wait for something.", "\"name\":{\"type\":\"string\",\"description\":\"Two or three words. The same name replaces the old order, for example to make it faster.\"},\"when\":{\"type\":\"string\",\"enum\":[\"looks_like\",\"every\",\"text\",\"change\"${if helped { ",\"sees\",\"becomes_true\"" } else { "" }}],\"description\":\"${if helped { "becomes_true: state turns from false to true. For all that must be seen and is no text and no moving thing, such as a light, a bar, a switch or a state of a game. " } else { "" }}${if helped { "sees: a model looks at every new picture for the thing that what describes, and the order acts on that thing itself, where it is. For things that colour and size cannot tell apart, or that look different each time. It needs about 0.2 s each time. " } else { "" }}looks_like: a thing with the look of the one at like is anywhere in the window; it fires at once, and again for each new place. Only for a thing that moves, jumps or pops up and is itself what to act on, never to wait for one thing and then act on another, and never when the thing must first change its colour or state. every: each ms. text: these words appear, now or later. change: the window changed.\"},${if helped { "\"state\":{\"type\":\"string\",\"description\":\"Only for becomes_true: what will be seen at the moment to act, as a short statement with the thing, its place and its new colour or state, not its old one, such as: The bar on the left is full. Write is, never turns or changes.\"}," } else { "" }}${if helped { "\"what\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"minItems\":3,\"maxItems\":3,\"description\":\"Only for sees: three different descriptions of the same thing, of at most eight words. The first one names only its colour and its outline, as for somebody who has to draw it: what plain shape is it? The name of what it stands for is not enough. The others use other words for the shape, or add what else sets it apart. A small model reads them. So say only what it is, never what it is not, and not where it is, because it may move.\"}," } else { "" }}\"like\":{\"type\":\"array\",\"items\":{\"type\":\"number\"},\"minItems\":2,\"maxItems\":2,\"description\":\"Point [x, y] on the picture, in the middle of an example of the thing.\"},\"ms\":{\"type\":\"integer\",\"minimum\":20},\"text\":{\"type\":\"string\",\"description\":\"The words that when=text waits for.\"},\"do\":{\"type\":\"string\",\"enum\":[\"click\",\"double_click\",\"right_click\",\"keys\",\"type\",\"say\",\"label\",\"think\"],\"description\":\"click without target clicks the thing that looks_like or sees found; with any other when, give target. keys presses one chord of keys each time, in turn. label keeps write on top of the screen, next to the thing that was found or at target. think asks you again.\"},\"target\":$t,\"keys\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"write\":{\"type\":\"string\",\"description\":\"The text for type, say, label or think. In say and label, {time} becomes the time of day, {count} the number of this run and {left} how many are left of times.\"},\"colour\":{\"type\":\"string\",\"description\":\"#RRGGBB of the label.\"},\"size\":{\"type\":\"integer\",\"description\":\"Height of the label text in pixels.\"},\"times\":{\"type\":\"integer\",\"description\":\"How often. Leave out to go on until it is ended.\"},$CAREFUL", "\"name\",\"when\",\"do\""))
+    out.push(",")
+    out.push(tool("end_order", "Stop one standing order for good, or all of them if name is empty. Only when the person wants it to stop. To change an order, call order with the same name, which replaces it.", "\"name\":{\"type\":\"string\"}", "\"name\""))
+    out.push(",")
+    out.push(tool("rest", "The last call when there is nothing more to do until the person speaks or an order wakes you. Also when what you heard was not for you.", "", ""))
+    out.push("]")
+    out
+}
+
+priv const CAREFUL: str = "\"careful\":{\"type\":\"boolean\",\"description\":\"True only if this itself sends a message, buys, deletes or publishes something. Trying again, starting, saving and refreshing are not.\"}"
+
+priv fn tool(name: str, what: str, args: str, needed: str) -> str {
+    "{\"type\":\"function\",\"function\":{\"name\":\"$name\",\"description\":\"$what\",\"parameters\":{\"type\":\"object\",\"properties\":{$args},\"required\":[$needed]}}}"
+}

@@ -1,0 +1,147 @@
+/// Every Windows call the input layer makes.
+namespace blood_rain.win
+
+/// `INPUT`. Mouse and keyboard share the space, so use `Input.mouse` and `Input.key`.
+@repr(C) @derive(Copy)
+pub struct Input { kind: u32, pad: u32, a: u32, b: u32, c: u32, d: u32, e: u64, f: u64 }
+
+@repr(C) @derive(Copy)
+pub struct Msg { hwnd: u64, message: u32, pad: u32, wparam: u64, lparam: u64, time: u32, x: i32, y: i32, pad2: u32 }
+
+@repr(C) @derive(Copy)
+pub struct Point { x: i32, y: i32 }
+
+@repr(C) @derive(Copy, Eq)
+pub struct Rect { left: i32, top: i32, right: i32, bottom: i32 }
+
+pub shareable extern service Win32 {
+    @c_symbol("blood_rain_hook_mouse") fn mouse_hook() -> std.ffi.CFn<u64>;
+    @c_symbol("blood_rain_hook_keys") fn keys_hook() -> std.ffi.CFn<u64>;
+    @c_symbol("blood_rain_hand") fn hand_thread() -> std.ffi.CFn<u64>;
+    fn new_thread(security: u64, stack: u64, start: u64, data: u64, flags: u32, mut id: u32) -> u64 = "CreateThread";
+    fn next_message(mut m: Msg, hwnd: u64, min: u32, max: u32) -> i32 = "GetMessageW";
+    fn send_input(n: u32, @ptr inputs: [Input], size: i32) -> u32 = "SendInput";
+    fn set_hook(id: i32, f: u64, module: u64, thread: u32) -> u64 = "SetWindowsHookExW";
+    fn unhook(h: u64) -> i32 = "UnhookWindowsHookEx";
+    fn next_hook(h: u64, code: i32, w: u64, l: u64) -> i64 = "CallNextHookEx";
+    fn peek(mut m: Msg, hwnd: u64, min: u32, max: u32, remove: u32) -> i32 = "PeekMessageW";
+    fn post(thread: u32, message: u32, w: u64, l: u64) -> i32 = "PostThreadMessageW";
+    fn translate(m: Msg) -> i32 = "TranslateMessage";
+    fn dispatch(m: Msg) -> i64 = "DispatchMessageW";
+    fn wait(n: u32, handles: u64, all: i32, ms: u32, mask: u32) -> u32 = "MsgWaitForMultipleObjects";
+    fn module(name: u64) -> u64 = "GetModuleHandleW";
+    fn thread_id() -> u32 = "GetCurrentThreadId";
+    fn counter(mut t: i64) -> i32 = "QueryPerformanceCounter";
+    fn counts(mut a_second: i64) -> i32 = "QueryPerformanceFrequency";
+    fn clock(@ptr mut now: [u16]) = "GetLocalTime";
+    fn metric(i: i32) -> i32 = "GetSystemMetrics";
+    fn cursor(mut p: Point) -> i32 = "GetCursorPos";
+    fn put_cursor(x: i32, y: i32) -> i32 = "SetCursorPos";
+    fn key_state(code: i32) -> i16 = "GetAsyncKeyState";
+    /// The point is passed packed: x in the low half, y in the high half.
+    fn window_at(p: u64) -> u64 = "WindowFromPoint";
+    fn ancestor(hwnd: u64, kind: u32) -> u64 = "GetAncestor";
+    fn foreground() -> u64 = "GetForegroundWindow";
+    fn switch_to(hwnd: u64, alt_tab: i32) = "SwitchToThisWindow";
+    fn look_of(hwnd: u64, what: i32) -> u64 = "GetWindowLongPtrW";
+    fn process_of(hwnd: u64, mut pid: u32) -> u32 = "GetWindowThreadProcessId";
+    fn dpi_context(v: i64) -> i32 = "SetProcessDpiAwarenessContext";
+    fn open_process(access: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess";
+    fn open_token(process: u64, access: u32, mut token: u64) -> i32 = "OpenProcessToken";
+    fn close(h: u64) -> i32 = "CloseHandle";
+    fn class(hwnd: u64, @ptr mut out: [u16], max: i32) -> i32 = "GetClassNameW";
+    fn title(hwnd: u64, @ptr mut out: [u16], max: i32) -> i32 = "GetWindowTextW";
+    fn exit(code: u32) = "ExitProcess";
+    fn sleep(ms: u32) = "Sleep";
+}
+
+/// Marks our own events. Must fit in 32 bits: the hooks get a longer tag cut off.
+pub const TAG: u64 = 0x42524E
+
+pub const MOVE: u32 = 0x0001
+pub const LEFT_DOWN: u32 = 0x0002
+pub const LEFT_UP: u32 = 0x0004
+pub const RIGHT_DOWN: u32 = 0x0008
+pub const RIGHT_UP: u32 = 0x0010
+pub const WHEEL: u32 = 0x0800
+priv const EVERYWHERE: u32 = 0xC000
+
+pub fn Input.mouse(flags: u32, data: i32) -> Input {
+    Input { kind: 0, pad: 0, a: 0, b: 0, c: bits(data), d: flags, e: 0, f: TAG }
+}
+
+/// A press, release or wheel turn at a pixel, as one event, so that no hand can move the pointer in between.
+pub fn Input.at(at: blood_rain.Spot, flags: u32, data: i32) -> Input needs { Win32 } {
+    let j = Input.jump(at)
+    Input { kind: 0, pad: 0, a: j.a, b: j.b, c: bits(data), d: j.d | flags, e: 0, f: TAG }
+}
+
+/// A jump to a screen pixel, on any monitor.
+pub fn Input.jump(at: blood_rain.Spot) -> Input needs { Win32 } {
+    let (left, top) = (Win32.metric(76).to_i64(), Win32.metric(77).to_i64())
+    let (w, h) = (Win32.metric(78).to_i64(), Win32.metric(79).to_i64())
+    // Aim for the middle of the pixel. Windows rounds down.
+    let x = ((at.x.to_i64() - left) * 65536 + 32768) / w
+    let y = ((at.y.to_i64() - top) * 65536 + 32768) / h
+    Input { kind: 0, pad: 0, a: bits(x.to_i32()), b: bits(y.to_i32()), c: 0, d: MOVE | EVERYWHERE, e: 0, f: TAG }
+}
+
+pub fn Input.key(code: u32, up: bool) -> Input {
+    let flags: u32 = (if up { 2 } else { 0 }) | (if blood_rain.is_extended(code) { 1 } else { 0 })
+    Input { kind: 1, pad: 0, a: code, b: flags, c: 0, d: 0, e: TAG, f: 0 }
+}
+
+/// One UTF-16 unit typed as text, whatever the keyboard layout.
+pub fn Input.unit(unit: u32, up: bool) -> Input {
+    Input { kind: 1, pad: 0, a: unit << 16, b: if up { 6 } else { 4 }, c: 0, d: 0, e: TAG, f: 0 }
+}
+
+/// Milliseconds since the PC started. The usual clock of Windows only moves every 16 ms.
+pub fn Win32.ticks() -> u64 needs { Win32 } {
+    let (t, a_second) = (0i64, 1i64)
+    let _ = Win32.counter(mut t)
+    let _ = Win32.counts(mut a_second)
+    (t / (a_second / 1000)).to_u64()
+}
+
+@overflow(wrap)
+pub fn bits(v: i32) -> u32 { if v < 0 { (v.to_i64() + 4294967296).to_u32() } else { v.to_u32() } }
+
+pub fn pack(at: blood_rain.Spot) -> u64 { bits(at.x).to_u64() | (bits(at.y).to_u64() << 32) }
+
+/// The top-level window under a pixel.
+pub fn root_at(at: blood_rain.Spot) -> u64 needs { Win32 } { Win32.ancestor(Win32.window_at(pack(at)), 2) }
+
+/// An app's menus and popups are windows of their own, made by the same thread.
+pub fn same_app(a: u64, b: u64) -> bool needs { Win32 } {
+    let pid: u32 = 0
+    a == b || Win32.process_of(a, mut pid) == Win32.process_of(b, mut pid)
+}
+
+/// True if both belong to the same program.
+pub fn same_program(a: u64, b: u64) -> bool needs { Win32 } {
+    let (one, other): (u32, u32) = (0, 0)
+    let _ = Win32.process_of(a, mut one)
+    let _ = Win32.process_of(b, mut other)
+    one == other
+}
+
+/// False for windows that run as administrator when we do not. Windows drops our input there, and
+/// hides the person's input from our hooks, so takeover and stop would not work.
+pub fn can_reach(hwnd: u64) -> bool needs { Win32 } {
+    let pid: u32 = 0
+    let _ = Win32.process_of(hwnd, mut pid)
+    let process = Win32.open_process(0x1000, 0, pid)
+    if process == 0 { return false }
+    let token: u64 = 0
+    let ok = Win32.open_token(process, 8, mut token) != 0
+    if ok { let _ = Win32.close(token) }
+    let _ = Win32.close(process)
+    ok
+}
+
+/// Opens Windows voice typing, which writes what it hears into the box that has the keyboard.
+pub fn Win32.start_dictation() needs { Win32 } {
+    let keys = [Input.key(91, false), Input.key(72, false), Input.key(72, true), Input.key(91, true)]
+    let _ = Win32.send_input(4, keys, 40)
+}

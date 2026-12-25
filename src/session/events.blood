@@ -1,0 +1,68 @@
+/// What the session hears and what it asks for.
+namespace blood_rain
+
+/// Who has the mouse and keyboard. `Asking` waits for a yes, and nothing is sent meanwhile.
+@derive(Copy, Eq, Show) pub enum Hands { Free, Acting, Asking, Yours }
+
+/// Why the thinker is asked.
+@derive(Copy, Eq, Show) pub enum Why { Words, Resumed, Used, Mismatch, NoChange, Missed, Refused, Woke, Appeared }
+
+pub enum Event {
+    On
+    Off
+    /// The person said something. `early` while they are still talking. `same` if the whole sentence is
+    /// what the early words already were. `typed` came from our own box, so the person has let go.
+    Words { early: bool, same: bool, typed: bool }
+    /// The person pressed a button of a part. It counts as words, and never as the yes of a card.
+    Chose
+    /// "Stop", said or typed.
+    Quiet
+    /// The person used the mouse or keyboard.
+    Touch
+    Yes { card: u64 }
+    No
+    Saw { screen: Screen }
+    Planned { request: u64, line: Line }
+    /// `rest` if there is nothing more to do until something new happens.
+    PlanEnd { request: u64, rest: bool }
+    /// The thinker wrote a call that makes no sense. Its earlier calls still count, and then it is asked again.
+    Garbled { request: u64, call: str }
+    /// The thinker cannot be reached, or refused.
+    Broke { request: u64 }
+    /// The input for `act` has been fully sent, or could not be.
+    Did { act: u64, ok: bool }
+    /// The eyes see the thing an order waits for. `seen` is when that picture was taken.
+    Found { order: u64, window: u64, at: Spot, seen: u64 }
+    /// The model that looks for this order's thing may see it, but is not sure enough for a click.
+    Unsure { order: u64 }
+    /// The answer about the newest picture sent for this order. `sure` is false if there is no clear one.
+    Judged { order: u64, yes: bool, sure: bool }
+    Tick
+}
+
+/// A `Sight` order, for the eyes. `follow` when every small move of the thing counts, as for a label.
+pub struct Seek { order: u64, window: u64, thing: Thing, follow: bool, clicks: bool }
+
+pub enum Effect {
+    /// Send a `Saw` with this number now, and again whenever the screen changes and settles.
+    /// `acted` if our own input just went out, so that the screen needs a moment to show it.
+    Look { moves: u64, acted: bool }
+    /// Look for these things in every picture. Replaces the last list.
+    Watch { seeks: Vec<Seek> }
+    Think { request: u64, why: Why }
+    /// Ask about the newest picture, and answer with `Judged`.
+    Judge { order: u64, state: str }
+    Cancel { request: u64 }
+    /// `order` is the standing order that does this, or 0.
+    Act { act: u64, line: Line, place: Place, from: Spot, to: Spot, order: u64 }
+    /// Show, draw or erase what the line says. `around` is the control it is about.
+    Tell { line: Line, around: Option<Control> }
+    /// Stop sending input at once and release every key and button.
+    Halt
+    Show { card: u64, line: Line, name: str, to: str, at: Spot }
+    Hide
+    /// A fact for the story that the thinker reads.
+    Note { text: str }
+    /// Nothing more to do for now, and why in plain words. Empty if all is well.
+    Rest { text: str }
+}

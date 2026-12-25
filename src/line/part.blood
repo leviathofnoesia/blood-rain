@@ -1,0 +1,26 @@
+/// Ready-made things on the screen that the person can use. The thinker sends only their contents.
+namespace blood_rain
+
+pub struct Item { text: str, done: bool }
+
+pub enum Kind {
+    /// Things to tick off.
+    List { items: Vec<Item> }
+    /// Buttons. A press counts as if the person had said it, and never as the yes of a card.
+    Choices { items: Vec<str> }
+    /// Counts down to zero.
+    Timer { seconds: u64 }
+}
+
+/// `id` is the thinker's name for it. The same id replaces it.
+pub struct Part { id: str, title: str, kind: Kind }
+
+pub fn Part.in_words(p: Part) -> str {
+    let out = ""
+    match p.kind {
+        .List { items } => { out.push("list"); for i in 0..items.len() { out.push("${if i == 0 { ":" } else { "," }} ${if items[i].done { "☑" } else { "☐" }} ${items[i].text}") } }
+        .Choices { items } => { out.push("choices"); for i in 0..items.len() { out.push("${if i == 0 { ":" } else { "," }} ${std.json.encode(items[i])}") } }
+        .Timer { seconds } => out.push("timer: $seconds seconds")
+    }
+    "${std.json.encode(p.id)}, titled ${std.json.encode(p.title)}, $out"
+}

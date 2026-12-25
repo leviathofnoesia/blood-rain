@@ -1,0 +1,68 @@
+/// The two input hooks. Each runs on the thread that installed it and posts what it saw to that
+/// thread's own queue, because a callback has no other way to reach the caller's state.
+/// Our own input is not passed on to the hooks of other programs. Windows waits up to 300 ms for each of them.
+namespace blood_rain.win
+
+pub const SAW: u32 = 0x8001
+pub const SAW_OURS: u64 = 1
+/// `lparam` is how far the pointer moved.
+pub const SAW_MOVE: u64 = 2
+/// `lparam` is the key, or 0 for a mouse button.
+pub const SAW_PRESS: u64 = 3
+pub const SAW_ESC: u64 = 4
+pub const SAW_ESC_UP: u64 = 5
+
+@c_fn("blood_rain_hook_mouse")
+fn on_mouse(code: i32, w: u64, l: u64) -> i64 {
+    provide { std.Unsafe } { provide { Win32 } {
+        if code >= 0 {
+            // MSLLHOOKSTRUCT: x, y, data, flags, time, tag
+            if std.ffi.Ptr.from_raw<u64>(l + 24).read() == TAG { tell(SAW_OURS, 0); return 0 }
+            if w == 0x200 {
+                let old = Point { x: 0, y: 0 }
+                let _ = Win32.cursor(mut old)
+                let dx = far(std.ffi.Ptr.from_raw<i32>(l).read(), old.x)
+                let dy = far(std.ffi.Ptr.from_raw<i32>(l + 4).read(), old.y)
+                tell(SAW_MOVE, dx + dy)
+            } else if w != 0x202 && w != 0x205 && w != 0x208 && w != 0x20C { tell(SAW_PRESS, 0) }
+        }
+        Win32.next_hook(0, code, w, l)
+    } }
+}
+
+@c_fn("blood_rain_hook_keys")
+fn on_key(code: i32, w: u64, l: u64) -> i64 {
+    provide { std.Unsafe } { provide { Win32 } {
+        if code >= 0 {
+            // KBDLLHOOKSTRUCT: code, scan, flags, time, tag
+            let esc = std.ffi.Ptr.from_raw<u32>(l).read() == 27
+            let down = w == 0x100 || w == 0x104
+            if std.ffi.Ptr.from_raw<u64>(l + 16).read() == TAG { tell(SAW_OURS, 0); return 0 }
+            if esc {
+                tell(if down { SAW_ESC } else { SAW_ESC_UP }, 0)
+            } else if down { tell(SAW_PRESS, std.ffi.Ptr.from_raw<u32>(l).read().to_u64()) }
+        }
+        Win32.next_hook(0, code, w, l)
+    } }
+}
+
+fn tell(what: u64, data: u64) needs { Win32 } { let _ = Win32.post(Win32.thread_id(), SAW, what, data) }
+
+fn far(a: i32, b: i32) -> u64 { if a > b { (a.to_i64() - b.to_i64()).to_u64() } else { (b.to_i64() - a.to_i64()).to_u64() } }
+
+pub struct Hooks { mouse: u64, keys: u64 }
+
+pub fn Hooks.install() -> Hooks needs { Win32 } {
+    let module = Win32.module(0)
+    Hooks {
+        mouse: Win32.set_hook(14, std.ffi.CFn.raw(Win32.mouse_hook()), module, 0),
+        keys: Win32.set_hook(13, std.ffi.CFn.raw(Win32.keys_hook()), module, 0),
+    }
+}
+
+pub fn Hooks.live(h: Hooks) -> bool { h.mouse != 0 && h.keys != 0 }
+
+pub fn Hooks.remove(h: Hooks) needs { Win32 } {
+    if h.mouse != 0 { let _ = Win32.unhook(h.mouse) }
+    if h.keys != 0 { let _ = Win32.unhook(h.keys) }
+}

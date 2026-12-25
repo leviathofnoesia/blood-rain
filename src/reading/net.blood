@@ -1,0 +1,147 @@
+/// The small network that turns a line of text into signs. It looks at three rows and three columns at a
+/// time, makes the picture lower step by step, and then looks along the line. All numbers of one place lie next to each other in memory.
+namespace blood_rain.reading
+
+/// Each number that comes out is a sum of `each` numbers that go in. `parts` rows with `each / parts` numbers go in.
+/// The weights lie in blocks of 16 numbers that come out together.
+struct Layer { each: u64, parts: u64, out: u64, weights: Vec<f32>, plus: Vec<f32> }
+
+/// One step along the line: each number is mixed with its neighbours, then the numbers of each place with each other.
+struct Along { near: Vec<f32>, plus: Vec<f32>, mix: Layer }
+
+/// Everything but the last step.
+struct Body { down: Vec<Layer>, first: Layer, along: Vec<Along> }
+
+pub struct Net { signs: Vec<u32>, body: Body, last: Layer }
+
+priv const SIDE_BY_SIDE: u64 = 6
+
+/// What came out for one line: for each place the best sign (0 is none) and how sure that is.
+pub struct Said { signs: Vec<u32>, w: u64 }
+
+/// A row of places with `deep` numbers each. There is room for `EXTRA` empty places on both sides.
+struct Row { deep: u64, wide: u64, dots: Vec<f32> }
+const EXTRA: u64 = 8
+
+fn Row.new(deep: u64, wide: u64, high: u64) -> Row { Row { deep, wide: wide + EXTRA * 2, dots: Vec.filled(deep * (wide + EXTRA * 2) * high, 0.0) } }
+
+/// Rounds up, so that the last places are also worked out six at a time.
+priv fn whole(w: u64) -> u64 { (w + SIDE_BY_SIDE - 1) / SIDE_BY_SIDE * SIDE_BY_SIDE }
+
+/// Works out a picture with so many rows and columns that has an empty row above and below. Gives one row, half as wide.
+fn Body.run(b: Body, move start: Row, rows: u64, columns: u64) -> Row {
+    let (now, high, w) = (move start, rows, columns)
+    for i in 0..b.down.len() {
+        let l = b.down[i]
+        let step: u64 = if i == 1 { 2 } else { 1 }
+        if step == 2 { w = whole((w + 1) / 2) }
+        high /= 2
+        let next = Row.new(l.out, w, high + 2)
+        let deep = now.deep
+        let line_of = deep * now.wide
+        for y in 0..high {
+            l.run(now.dots, y * 2 * line_of + (EXTRA - 1) * deep, line_of, step * deep, w, mut next.dots, ((y + 1) * next.wide + EXTRA) * l.out, l.out, true)
+        }
+        now = move next
+    }
+    // The rows that are left become one, each number of the picture after the other.
+    let flat = Row.new(now.deep * high, w, 1)
+    for x in 0..w { for c in 0..now.deep { for y in 0..high { flat.dots[(EXTRA + x) * flat.deep + c * high + y] = now.dots[((y + 1) * now.wide + EXTRA + x) * now.deep + c] } } }
+    let deep = b.first.out
+    let here = Row.new(deep, w, 1)
+    b.first.run(flat.dots, (EXTRA - 1) * flat.deep, 0, flat.deep, w, mut here.dots, EXTRA * deep, deep, true)
+    let near = Row.new(deep, w, 1)
+    let mixed: Vec<f32> = Vec.filled(w * deep, 0.0)
+    for a in b.along {
+        a.neighbours(here.dots, w, mut near.dots)
+        a.mix.run(near.dots, EXTRA * deep, 0, deep, w, mut mixed, 0, deep, false)
+        mix_in(mixed, mut here.dots, EXTRA * deep)
+    }
+    here
+}
+
+/// The best sign at each place of a line that is `TALL` high.
+pub fn Net.signs_of(n: Net, line: Line) -> Said {
+    let w = whole(line.w)
+    let start = Row.new(1, w, TALL + 2)
+    for y in 0..TALL { for x in 0..line.w { start.dots[(y + 1) * start.wide + EXTRA + x] = line.dots[y * line.w + x] } }
+    let here = n.body.run(move start, TALL, w)
+    let half = whole((w + 1) / 2)
+    let all: Vec<f32> = Vec.filled(half * n.last.out, 0.0)
+    n.last.run(here.dots, EXTRA * here.deep, 0, here.deep, half, mut all, 0, n.last.out, false)
+    let real = (line.w + 1) / 2
+    let best: Vec<u32> = Vec.with_capacity(real)
+    for x in 0..real { best.push(largest(all.view_of()[x * n.last.out..(x + 1) * n.last.out], n.signs.len() + 1)) }
+    Said { signs: best, w: real }
+}
+
+priv fn largest(all: [f32], n: u64) -> u32 {
+    let best: u64 = 0
+    for i in 1..n { if all[i] > all[best] { best = i } }
+    best.to_u32()
+}
+
+fn Layer.run(l: Layer, from: [f32], start: u64, row: u64, step: u64, w: u64, mut out: [f32], to: u64, deep: u64, cut: bool) {
+    let len = l.each / l.parts
+    for b in 0..l.out / 16 {
+        let weights = l.weights.view_of()[b * l.each * 16..(b + 1) * l.each * 16]
+        let (p0, p1) = (std.simd.f32x8.load_slice(l.plus, b * 16), std.simd.f32x8.load_slice(l.plus, b * 16 + 8))
+        let x: u64 = 0
+        while x < w {
+            six(weights, from, start + x * step, row, step, len, l.parts, p0, p1, mut out, to + x * deep + b * 16, deep, cut)
+            x += SIDE_BY_SIDE
+        }
+    }
+}
+
+/// Sixteen numbers at six places. This is where nearly all of the time goes.
+@inline(always)
+priv fn six(weights: [f32], from: [f32], start: u64, row: u64, step: u64, len: u64, parts: u64, p0: simd<f32, 8>, p1: simd<f32, 8>, mut out: [f32], to: u64, deep: u64, cut: bool) {
+    let (a0, a1, b0, b1, c0, c1) = (p0, p1, p0, p1, p0, p1)
+    let (d0, d1, e0, e1, f0, f1) = (p0, p1, p0, p1, p0, p1)
+    for r in 0..parts {
+        let at = start + r * row
+        let (a, b, c) = (from[at..at + len], from[at + step..at + step + len], from[at + step * 2..at + step * 2 + len])
+        let (d, e, f) = (from[at + step * 3..at + step * 3 + len], from[at + step * 4..at + step * 4 + len], from[at + step * 5..at + step * 5 + len])
+        let mine = weights[r * len * 16..(r + 1) * len * 16]
+        for k in 0..len {
+            let (w0, w1) = (std.simd.f32x8.load_slice(mine, k * 16), std.simd.f32x8.load_slice(mine, k * 16 + 8))
+            let v = std.simd.f32x8.splat(a[k]); a0 = std.simd.f32x8.fma(v, w0, a0); a1 = std.simd.f32x8.fma(v, w1, a1)
+            v = std.simd.f32x8.splat(b[k]); b0 = std.simd.f32x8.fma(v, w0, b0); b1 = std.simd.f32x8.fma(v, w1, b1)
+            v = std.simd.f32x8.splat(c[k]); c0 = std.simd.f32x8.fma(v, w0, c0); c1 = std.simd.f32x8.fma(v, w1, c1)
+            v = std.simd.f32x8.splat(d[k]); d0 = std.simd.f32x8.fma(v, w0, d0); d1 = std.simd.f32x8.fma(v, w1, d1)
+            v = std.simd.f32x8.splat(e[k]); e0 = std.simd.f32x8.fma(v, w0, e0); e1 = std.simd.f32x8.fma(v, w1, e1)
+            v = std.simd.f32x8.splat(f[k]); f0 = std.simd.f32x8.fma(v, w0, f0); f1 = std.simd.f32x8.fma(v, w1, f1)
+        }
+    }
+    let i = to
+    for (x, y) in [(a0, a1), (b0, b1), (c0, c1), (d0, d1), (e0, e1), (f0, f1)] {
+        let none = std.simd.f32x8.splat(0.0)
+        std.simd.f32x8.store_slice(if cut { std.simd.f32x8.max(x, none) } else { x }, mut out, i)
+        std.simd.f32x8.store_slice(if cut { std.simd.f32x8.max(y, none) } else { y }, mut out, i + 8)
+        i += deep
+    }
+}
+
+/// Each number with the ones of the three places before and after it.
+priv fn Along.neighbours(a: Along, from: [f32], w: u64, mut out: [f32]) {
+    let (none, deep) = (std.simd.f32x8.splat(0.0), a.plus.len())
+    for x in 0..w {
+        let at = (EXTRA + x - 3) * deep
+        let c: u64 = 0
+        while c < deep {
+            let sum = std.simd.f32x8.load_slice(a.plus, c)
+            for k in 0..7u64 { sum = std.simd.f32x8.fma(std.simd.f32x8.load_slice(from, at + k * deep + c), std.simd.f32x8.load_slice(a.near, k * deep + c), sum) }
+            std.simd.f32x8.store_slice(std.simd.f32x8.max(sum, none), mut out, (EXTRA + x) * deep + c)
+            c += 8
+        }
+    }
+}
+
+priv fn mix_in(more: [f32], mut to: [f32], start: u64) {
+    let none = std.simd.f32x8.splat(0.0)
+    for i in 0..more.len / 8 {
+        let sum = std.simd.f32x8.load_slice(more, i * 8) + std.simd.f32x8.load_slice(to, start + i * 8)
+        std.simd.f32x8.store_slice(std.simd.f32x8.max(sum, none), mut to, start + i * 8)
+    }
+}

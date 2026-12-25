@@ -1,0 +1,291 @@
+/// The score, made from sine waves and noise. It follows the plan of the film: each answer rings, each curtain splashes.
+/// The heart, the drip, the splash and the room come from the film about Tick.
+namespace blood_rain_film
+
+/// 120 heartbeats a minute.
+pub const BEAT: f32 = 0.5
+const RATE: f64 = 48000.0
+
+struct Tape { left: Vec<f64>, right: Vec<f64> }
+
+/// Adds `f(t)` for `long` seconds from second `at`. `pan` runs from -1 to 1.
+fn Tape.add(mut tape: Tape, at: f64, long: f64, pan: f64, f: f64 -> f64 from {}) {
+    let start = (std.f64.max(at, 0.0) * RATE).to_u64()
+    for i in 0..(long * RATE).to_u64() {
+        if start + i >= tape.left.len() { return }
+        let v = f(i.to_f64() / RATE)
+        tape.left[start + i] += v * (1.0 - std.f64.max(pan, 0.0) * 0.8)
+        tape.right[start + i] += v * (1.0 + std.f64.min(pan, 0.0) * 0.8)
+    }
+}
+
+fn tone(hz: f64, t: f64) -> f64 { std.f64.sin(std.f64.TAU * hz * t) }
+
+/// A sine whose pitch slides from `hi` down to `lo`, `fast` times a second.
+fn slide(hi: f64, lo: f64, fast: f64, t: f64) -> f64 { std.f64.sin(std.f64.TAU * (lo * t + (hi - lo) * (1.0 - std.f64.exp(-fast * t)) / fast)) }
+
+fn noise(i: u64) -> f64 { rand(i).to_f64() * 2.0 - 1.0 }
+
+/// Lub-dub.
+fn Tape.heart(mut tape: Tape, at: f64, loud: f64) {
+    tape.add(at, 0.34, 0.0) { t => loud * slide(160.0, 44.0, 34.0, t) * std.f64.exp(-10.0 * t) }
+    tape.add(at + 0.19, 0.26, 0.0) { t => loud * 0.5 * slide(170.0, 58.0, 40.0, t) * std.f64.exp(-15.0 * t) }
+}
+
+fn Tape.drip(mut tape: Tape, at: f64, hz: f64, loud: f64, pan: f64) {
+    tape.add(at, 0.22, pan) { t => loud * std.f64.sin(std.f64.TAU * hz * (t + 5.0 * t * t)) * std.f64.exp(-24.0 * t) * std.f64.min(t * 900.0, 1.0) }
+}
+
+fn Tape.click(mut tape: Tape, at: f64, loud: f64, pan: f64) {
+    tape.add(at, 0.05, pan) { t => loud * (0.6 * noise((t * RATE).to_u64() * 3 + 1) + 0.5 * tone(3150.0, t)) * std.f64.exp(-130.0 * t) }
+}
+
+/// A clap of wet noise on the second and fourth beat.
+fn Tape.slap(mut tape: Tape, at: f64, loud: f64) {
+    let low = 0.0
+    let start = (at * RATE).to_u64()
+    for i in 0..(0.22 * RATE).to_u64() {
+        let t = i.to_f64() / RATE
+        let n = noise(i + 40000)
+        low += (n - low) * 0.22
+        let v = loud * ((n - low) * 0.55 * std.f64.exp(-24.0 * t) + tone(196.0, t) * 0.5 * std.f64.exp(-30.0 * t))
+        if start + i < tape.left.len() { tape.left[start + i] += v; tape.right[start + i] += v * 0.92 }
+    }
+}
+
+fn Tape.splat(mut tape: Tape, at: f64, loud: f64) {
+    let low = 0.0
+    let start = (std.f64.max(at, 0.0) * RATE).to_u64()
+    for i in 0..(0.7 * RATE).to_u64() {
+        let t = i.to_f64() / RATE
+        low += (noise(i + 9000) - low) * (0.02 + 0.35 * std.f64.exp(-13.0 * t))
+        let v = loud * (low * 1.3 * std.f64.exp(-7.0 * t) + slide(190.0, 34.0, 20.0, t) * std.f64.exp(-6.0 * t))
+        if start + i < tape.left.len() { tape.left[start + i] += v; tape.right[start + i] += v }
+    }
+}
+
+/// Blood that rushes down: noise that opens, up to the splash at `at`.
+fn Tape.rush(mut tape: Tape, at: f64, loud: f64) {
+    let low = 0.0
+    let long = 0.75
+    let start = (std.f64.max(at - long, 0.0) * RATE).to_u64()
+    for i in 0..(long * RATE).to_u64() {
+        let u = i.to_f64() / RATE / long
+        low += (noise(i + 77000) - low) * (0.01 + 0.25 * u * u)
+        let v = loud * low * u * u * 1.6
+        if start + i < tape.left.len() { tape.left[start + i] += v * (1.0 - 0.4 * u); tape.right[start + i] += v * (0.6 + 0.4 * u) }
+    }
+}
+
+fn Tape.bass(mut tape: Tape, at: f64, hz: f64, long: f64, loud: f64) {
+    tape.add(at, long, 0.0) { t =>
+        let bite = std.f64.exp(-9.0 * t)
+        let v = tone(hz, t) + 0.5 * bite * tone(hz * 2.0, t) + 0.35 * bite * tone(hz * 3.0, t) + 0.2 * bite * tone(hz * 5.0, t)
+        loud * std.f64.tanh(v * 1.7) * std.f64.min(t * 300.0, 1.0) * std.f64.min((long - t) * 60.0, 1.0)
+    }
+}
+
+/// A small bright bell.
+fn Tape.bell(mut tape: Tape, at: f64, hz: f64, loud: f64, pan: f64) {
+    tape.add(at, 1.3, pan) { t => loud * std.f64.min(t * 700.0, 1.0) * (tone(hz, t) * std.f64.exp(-4.0 * t) + 0.4 * tone(hz * 2.76, t) * std.f64.exp(-10.0 * t)) }
+}
+
+/// A slow chord that breathes under everything.
+fn Tape.pad(mut tape: Tape, at: f64, long: f64, notes: [f64], loud: f64) {
+    for hz in notes {
+        for side in [-1.0f64, 1.0] {
+            tape.add(at, long, side) { t =>
+                let swell = std.f64.min(t * 2.2, 1.0) * std.f64.min((long - t) * 3.0, 1.0)
+                let h = hz * (1.0 + side * 0.0022)
+                loud * swell * (tone(h, t) + 0.35 * tone(h * 2.0, t) + 0.14 * tone(h * 3.0, t)) * (0.8 + 0.2 * tone(0.9 + side * 0.2, t))
+            }
+        }
+    }
+}
+
+/// A tone that climbs for `long` seconds while something fills.
+fn Tape.climb(mut tape: Tape, at: f64, long: f64, lo: f64, hi: f64, loud: f64) {
+    tape.add(at, long, 0.0) { t => let u = t / long; loud * (0.3 + 0.7 * u) * std.f64.sin(std.f64.TAU * (lo * t + (hi - lo) * t * u / 2.0)) * std.f64.min((long - t) * 30.0, 1.0) * std.f64.min(t * 20.0, 1.0) }
+}
+
+/// Heart, clap, clock and bass from second `from` to second `to`, on the beat of the whole film.
+fn Tape.groove(mut tape: Tape, from: f64, to: f64, loud: f64) {
+    let riff = [55.0f64, 55.0, 65.41, 55.0, 82.41, 55.0, 73.42, 49.0, 43.65, 43.65, 55.0, 43.65, 65.41, 43.65, 49.0, 51.91]
+    let b = (from / BEAT.to_f64()).ceil().to_u64()
+    while b.to_f64() * BEAT.to_f64() < to {
+        let at = b.to_f64() * BEAT.to_f64()
+        tape.add(at, 0.34, 0.0) { t => 0.85 * loud * slide(170.0, 46.0, 34.0, t) * std.f64.exp(-10.0 * t) }
+        if b % 2 == 1 { tape.slap(at, 0.42 * loud) }
+        for q in 0..4u64 { tape.click(at + q.to_f64() * 0.125, loud * (if q == 2 { 0.22 } else { 0.09 }), if q % 2 == 0 { 0.35 } else { -0.35 }) }
+        tape.bass(at + 0.125, riff[(b * 2) % 16], 0.11, 0.24 * loud)
+        tape.bass(at + 0.25, riff[(b * 2) % 16], 0.11, 0.30 * loud)
+        tape.bass(at + 0.375, riff[(b * 2 + 1) % 16], 0.11, 0.26 * loud)
+        b += 1
+    }
+}
+
+/// What drives the game: a low string that saws in sixteenths and climbs, over a second heart between the beats.
+fn Tape.charge(mut tape: Tape, from: f64, to: f64, loud: f64) {
+    let roots = [55.0f64, 55.0, 65.41, 73.42, 55.0, 55.0, 87.31, 82.41]
+    let n = (from / 0.125).ceil().to_u64()
+    while n.to_f64() * 0.125 < to {
+        let at = n.to_f64() * 0.125
+        let hz = roots[(n / 8) % 8] * (if n % 4 == 3 { 2.0 } else { 1.0 })
+        tape.add(at, 0.12, if n % 2 == 0 { 0.5 } else { -0.5 }) { t => loud * 0.30 * std.f64.tanh(3.0 * (tone(hz * 2.0, t) + 0.6 * tone(hz * 4.01, t) + 0.4 * tone(hz * 5.99, t))) * std.f64.exp(-16.0 * t) * std.f64.min(t * 500.0, 1.0) }
+        if n % 4 == 2 { tape.add(at, 0.22, 0.0) { t => loud * 0.9 * slide(150.0, 48.0, 36.0, t) * std.f64.exp(-14.0 * t) } }
+        n += 1
+    }
+}
+
+/// Second `x` of the arena's recording on the tape, if the shot begins at `s`.
+fn Arena.heard(a: Arena, s: f64, x: f32) -> f64 { s + (x - a.clip.from).to_f64() }
+
+/// Four echoes and a soft room.
+fn room(mut ch: Vec<f64>, delays: [u64; 4]) {
+    let n = ch.len()
+    let wet: Vec<f64> = Vec.filled<f64>(n, 0.0)
+    for d in delays {
+        let line: Vec<f64> = Vec.filled<f64>(d, 0.0)
+        let soft = 0.0
+        let at: u64 = 0
+        for i in 0..n {
+            let out = line[at]
+            soft += (out - soft) * 0.35
+            line[at] = ch[i] + soft * 0.78
+            wet[i] += out * 0.25
+            at = if at + 1 == d { 0 } else { at + 1 }
+        }
+    }
+    for i in 0..n { ch[i] = ch[i] + wet[i] * 0.22 }
+}
+
+/// A minor, from low to high. Each answer rings the next note.
+priv const SCALE: [f64; 8] = [440.0, 523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66]
+
+/// The whole score as a 16-bit stereo WAV file.
+/// `clicks` are the ones that Blood Rain gave in the arena, in seconds of its recording, with their place from left (0) to right (1).
+pub fn score(clicks: Vec<(f64, f64)>) -> Vec<u8> {
+    let n = (seconds().to_f64() * RATE).to_u64()
+    let tape = Tape { left: Vec.filled<f64>(n, 0.0), right: Vec.filled<f64>(n, 0.0) }
+    let all = shots()
+    let begin: f64 = 0.0
+    let ring: u64 = 0
+    for i in 0..all.len() {
+        let (shot, wide) = all[i]
+        let (s, long) = (begin, wide.to_f64())
+        if i > 0 && is_wiped(all[i - 1].0, shot) { tape.rush(s, 0.8); tape.splat(s, 0.8) }
+        match shot {
+            .Title => {
+                tape.pad(0.0, long + 0.4, [55.0, 82.41, 110.0], 0.06)
+                for k in 0..5u64 { tape.drip(0.08 + 0.17 * k.to_f64(), 420.0 + 90.0 * (k % 3).to_f64(), 0.20, 0.5 - (k % 2).to_f64()) }
+                tape.splat(0.95, 1.0)
+                tape.drip(1.42, 760.0, 0.25, 0.3)
+                for k in 0..5u64 { tape.heart(1.5 + 0.5 * k.to_f64(), 0.35 + 0.08 * k.to_f64()) }
+                tape.rush(long, 0.5)
+            }
+            .Name => { tape.splat(s, 1.0); tape.pad(s, long, [55.0, 110.0, 164.81, 220.0], 0.06); tape.groove(s, s + long - 0.5, 0.8) }
+            .Clip(k) => {
+                if k == 0 { let whole: f64 = 0.0; for c in clips() { whole += (c.to - c.from).to_f64() }; tape.groove(s, s + whole - 0.4, 0.72) }
+                tape.pad(s, long, if k % 2 == 0 { [110.0, 164.81, 261.63] } else { [87.31, 174.61, 261.63] }, 0.030)
+                let c = clips()[k].from.to_f64()
+                for w in clips()[k].said {
+                    tape.click(s + w.enter.to_f64() - c, 0.5, 0.0)
+                    let done = s + w.done.to_f64() - c
+                    tape.bell(done, SCALE[ring % 8], 0.20, 0.25)
+                    tape.drip(done, SCALE[ring % 8] * 0.75, 0.30, -0.3)
+                    ring += 1
+                    // In the grid test each real click is a tick: 23 a second.
+                    if k == 0 { let at = done; let j: u64 = 0; while at < s + long - 0.1 { tape.drip(at, 900.0 + 240.0 * noise(j + 5), 0.085, 0.8 * noise(j + 90)); at += 0.043; j += 1 } }
+                }
+            }
+            .Arena => {
+                let a = arena_take()
+                let (wake, play, end) = (a.heard(s, a.wake), a.heard(s, a.play), s + long)
+                tape.groove(a.heard(s, a.clip.said[0].done), wake, 0.6)
+                tape.bell(a.heard(s, a.clip.said[0].done), 880.0, 0.20, 0.25)
+                // The clock hits 0: all is quiet but a heart. Then the drop swells, and the game breaks loose.
+                tape.pad(wake, play - wake + 0.2, [36.71, 55.0, 73.42, 103.83], 0.09)
+                tape.splat(wake + 0.05, 0.8)
+                for k in 0..3u64 { tape.heart(wake + 0.45 + 0.8 * k.to_f64(), 0.7 + 0.15 * k.to_f64()) }
+                tape.climb(wake + 0.6, play - wake - 0.6, 55.0, 330.0, 0.14)
+                tape.rush(play, 1.0)
+                tape.splat(play, 1.3)
+                tape.groove(play, end - 2.6, 1.0)
+                tape.charge(play, end - 2.6, 0.5)
+                for w in a.waves { tape.rush(a.heard(s, w), 0.7); tape.splat(a.heard(s, w), 0.75) }
+                // Every tick is a real click.
+                for i in 0..clicks.len() { let (at, x) = clicks[i]; tape.drip(a.heard(s, at.to_f32()), 780.0 + 90.0 * (i % 5).to_f64(), if a.heard(s, at.to_f32()) < wake { 0.09 } else { 0.17 }, (x - 0.5) * 1.6) }
+                tape.pad(end - 2.6, 2.4, [55.0, 82.41, 110.0, 164.81], 0.08)
+                tape.splat(end - 2.6, 1.0)
+            }
+            .Chart => {
+                tape.groove(s + 0.5, s + long - 0.5, 0.6)
+                tape.climb(s + 1.1, 2.6, 110.0, 440.0, 0.10)
+                tape.bell(s + 3.75, 880.0, 0.26, -0.5); tape.bell(s + 3.8, 1318.51, 0.18, -0.5); tape.splat(s + 3.75, 0.4)
+            }
+            .Meet => {
+                tape.pad(s, long, [55.0, 82.41, 130.81, 246.94], 0.06)
+                for k in 0..4u64 { tape.heart(s + 0.5 + k.to_f64(), 0.7) }
+                for k in 1..8u64 { tape.drip(s + 0.62 * k.to_f64(), 1250.0 + 300.0 * noise(k), 0.13, 0.7 * noise(k + 30)) }
+            }
+            .How => {
+                tape.groove(s, s + long, 0.5)
+                tape.pad(s, long, [110.0, 164.81, 220.0, 329.63], 0.04)
+                for k in 0..14u64 { tape.drip(s + 0.95 + 0.07 * k.to_f64(), 380.0 + 40.0 * k.to_f64(), 0.13, -0.8 + 0.06 * k.to_f64()) }
+                for k in 0..10u64 { tape.drip(s + 3.3 + 0.07 * k.to_f64(), 700.0 + 50.0 * k.to_f64(), 0.13, 0.08 * k.to_f64()) }
+                tape.bell(s + 4.35, 880.0, 0.24, 0.5)
+            }
+            .Race | .Parts => {
+                let (first, last) = if shot is .Race { (s + 1.69, s + 3.85) } else { (s + 1.28, s + 3.86) }
+                tape.pad(s, long, [73.42, 110.0, 146.83, 220.0], 0.045)
+                let go = if shot is .Race { s + 0.7 } else { s + 1.0 }
+                for k in 0..((last - go) / 0.125).to_u64() { tape.click(go + 0.125 * k.to_f64(), 0.22, if k % 2 == 0 { 0.4 } else { -0.4 }) }
+                tape.climb(go, first - go, 220.0, 660.0, 0.10)
+                tape.bell(first, 987.77, 0.30, 0.2); tape.splat(first, 0.45); tape.heart(last, 0.6); tape.bell(last, 293.66, 0.18, -0.2)
+            }
+            .Homes => {
+                tape.pad(s, long, [87.31, 130.81, 174.61, 261.63], 0.055)
+                tape.rush(s + 1.25, 0.4); tape.splat(s + 1.3, 0.7)
+                for k in 0..3u64 { tape.bell(s + 1.9 + 0.14 * k.to_f64(), [659.25f64, 783.99, 1046.5][k], 0.20, k.to_f64() * 0.6 - 0.6) }
+                tape.groove(s + 2.0, s + long - 0.5, 0.5)
+            }
+            .Numbers => {
+                tape.groove(s, s + long - 0.5, 0.8)
+                for k in 0..3u64 { tape.splat(s + 0.15 + 0.5 * k.to_f64(), 0.6); tape.bell(s + 0.15 + 0.5 * k.to_f64(), SCALE[k * 2], 0.2, 0.0) }
+            }
+            .End => {
+                tape.pad(s, 4.7, [110.0, 164.81, 220.0, 277.18, 329.63], 0.065)
+                for k in 0..5u64 { tape.bell(s + 0.45 + k.to_f64() * 0.09, [880.0f64, 1108.73, 1318.51, 1760.0, 2217.46][k], 0.13, 0.6 - 0.3 * k.to_f64()) }
+                for k in 0..4u64 { tape.heart(s + 0.5 + 1.1 * k.to_f64(), 0.75 - 0.1 * k.to_f64()) }
+                tape.drip(s + 4.2, 330.0, 0.25, 0.3)
+            }
+        }
+        begin += long
+    }
+    room(mut tape.left, [1687, 2203, 3011, 3907])
+    room(mut tape.right, [1801, 2333, 2903, 4099])
+    wav(tape)
+}
+
+fn wav(tape: Tape) -> Vec<u8> {
+    let n = tape.left.len()
+    let b = std.bytes.Bytes.with_capacity(44 + n * 4)
+    b.push_str("RIFF")
+    b.push_u32_le((36 + n * 4).to_u32())
+    b.push_str("WAVEfmt ")
+    b.push_u32_le(16)
+    b.push_u16_le(1)
+    b.push_u16_le(2)
+    b.push_u32_le(48000)
+    b.push_u32_le(192000)
+    b.push_u16_le(4)
+    b.push_u16_le(16)
+    b.push_str("data")
+    b.push_u32_le((n * 4).to_u32())
+    for i in 0..n {
+        // A soft ceiling, and a fade so the end is silent.
+        let fade = std.f64.min((n - i).to_f64() / (0.5 * RATE), 1.0)
+        for v in [tape.left[i], tape.right[i]] { b.push_u16_le((std.f64.tanh(v * 1.15) * 0.74 * fade * 32767.0).to_i64().to_u16()) }
+    }
+    std.bytes.Bytes.into_vec(move b)
+}

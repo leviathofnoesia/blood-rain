@@ -1,0 +1,114 @@
+/// Decides which actions need a yes. Local on purpose: the brain can add risk but never remove it.
+namespace blood_rain
+
+/// `Unnamed` means that nothing says what is there. One yes covers that control for the session.
+/// `Risky` needs a yes each time.
+@derive(Copy, Eq, Show) pub enum Risk { None, Unnamed, Risky }
+
+priv const RISKY_WORDS: str = " send reply post publish share submit delete remove erase discard format uninstall pay buy purchase order checkout subscribe transfer empty reset trash recycle bin "
+
+priv const SAFE_KEYS: str = " tab shift+tab esc up down left right home end pageup pagedown backspace shift+up shift+down shift+left shift+right ctrl+left ctrl+right ctrl+up ctrl+down ctrl+home ctrl+end ctrl+a ctrl+b ctrl+c ctrl+f ctrl+i ctrl+l ctrl+n ctrl+s ctrl+t ctrl+u ctrl+v ctrl+x ctrl+y ctrl+z ctrl+shift+z shift+enter win "
+
+priv const SEARCH_WORDS: str = " search find filter address url "
+
+/// Boxes for longer text. A terminal is never called this.
+priv const WRITING_WORDS: str = " message body comment caption description note notes "
+
+/// `name` is what the action lands on, empty when nothing there has a name. `to` is the far end of a drag.
+/// Typing clicks its target first, so it carries a click's risk.
+pub fn risk_of(op: Op, name: str, to: str) -> Risk {
+    match op {
+        .Scroll { .. } | .Switch { .. } | .Say { .. } | .Draw { .. } | .Part { .. } | .Erase { .. } | .EndOrder { .. } => .None
+        .Click | .DoubleClick | .RightClick => click_risk(name)
+        .Drag { .. } => worse(click_risk(name), click_risk(to))
+        // New lines are typed as shift+enter, which does not send in chat apps. A terminal still runs it.
+        .Type { text, .. } => if text.contains("\n") && !has_word(name, SEARCH_WORDS) && !has_word(name, WRITING_WORDS) { worse(click_risk(name), .Unnamed) } else { click_risk(name) }
+        .Key { chord } => key_risk(chord, name)
+        .Order { order } => {
+            if order.when is .Sight { .. } { return .None }
+            if order.task is .Keys { chords } {
+                let worst: Risk = .None
+                for c in chords { worst = worse(worst, key_risk(c, name)) }
+                return worst
+            }
+            if order.op(0) is .Some(each) { risk_of(each, name, "") } else { .None }
+        }
+    }
+}
+
+priv fn worse(a: Risk, b: Risk) -> Risk { if a == .Risky || b == .Risky { .Risky } else if a == .Unnamed || b == .Unnamed { .Unnamed } else { .None } }
+
+priv fn click_risk(name: str) -> Risk { if name.is_empty() { .Unnamed } else if has_word(name, RISKY_WORDS) { .Risky } else { .None } }
+
+priv fn key_risk(chord: str, name: str) -> Risk {
+    let key = " ${std.text.lower(chord)} "
+    if SAFE_KEYS.contains(key) { return .None }
+    // Enter sends messages and presses buttons. It is harmless only where it plainly starts a search.
+    if key == " enter " { return if !has_word(name, RISKY_WORDS) && has_word(name, SEARCH_WORDS) { .None } else { .Risky } }
+    // Games and drawing apps use single keys. In a mail app one letter can delete.
+    if key == " space " || chord.len() == 1 { return if has_word(name, RISKY_WORDS) { .Risky } else { .Unnamed } }
+    .Risky
+}
+
+/// Every byte that is not a to z ends a word, so "Delete…" and "Place-order" still match.
+pub fn has_word(name: str, list: str) -> bool {
+    let low = std.bytes.of_str(std.text.lower(name))
+    let word = " "
+    for i in 0..=low.len() {
+        if i < low.len() && low[i] >= 97 && low[i] <= 122 {
+            word.push(std.text.from_utf8_slice(low[i..i + 1]) ?? "")
+        } else {
+            if word.len() > 1 && list.contains("$word ") { return true }
+            word = " "
+        }
+    }
+    false
+}
+
+/// True if the person only wants to know where or how. Then nothing may be done for them.
+pub fn asks_the_way(words: str) -> bool {
+    let low = std.text.lower(std.text.trim(words))
+    if low.contains(" for me") || low.contains(" and ") || low.contains(", ") || low.contains(". ") || low.contains("? ") { return false }
+    for start in ["where ", "how do i ", "how can i ", "how to ", "show me where ", "show me how "] { if low.starts_with(start) { return true } }
+    false
+}
+
+priv const WHO_WORDS: str = " to cc bcc recipient recipients invite people share "
+
+/// True if a click would choose who gets something, more than one fits what was typed in `field`, and nothing
+/// that the person said tells them apart.
+pub fn guesses_who(field: str, typed: str, name: str, choices: Vec<str>, said: str) -> bool {
+    let want = std.text.lower(std.text.trim(typed))
+    if want.is_empty() || !has_word(field, WHO_WORDS) || !std.text.lower(name).contains(want) { return false }
+    let fits: u64 = 0
+    for c in choices { if c != field && std.text.lower(c).contains(want) { fits += 1 } }
+    if fits < 2 { return false }
+    for w in std.text.lower(name).replace(",", " ").split(" ") { if !want.contains(w) && has_word(said, " $w ") { return false } }
+    true
+}
+
+priv const YES_WORDS: str = " yes yeah yep sure ok okay go ahead do it send please confirm approve approved and "
+priv const PLAIN_YES: str = " yes yeah yep sure ok okay go send confirm approve approved do "
+priv const HALT_WORDS: str = " stop wait halt cancel pause "
+
+priv fn all_words(text: str, list: str, needs: str) -> bool {
+    let low = std.bytes.of_str(std.text.lower(text))
+    let clean = ""
+    for i in 0..low.len() {
+        if low[i] >= 97 && low[i] <= 122 { clean.push(std.text.from_utf8_slice(low[i..i + 1]) ?? "") } else if low[i] != 39 { clean.push(" ") }
+    }
+    let (n, hit) = (0u64, false)
+    for w in clean.split(" ") {
+        if w.is_empty() { continue }
+        n += 1
+        if !list.contains(" $w ") { return false }
+        if needs.contains(" $w ") { hit = true }
+    }
+    hit && n <= 8
+}
+
+/// A plain yes and nothing else, such as "yeah, go ahead and send it". One word more and it is a new request.
+pub fn is_yes(text: str) -> bool { all_words(text, YES_WORDS, PLAIN_YES) }
+
+/// "Stop", "wait wait" or "no, stop it": hands off at once, without asking a model.
+pub fn is_halt(text: str) -> bool { all_words(text, " stop wait halt cancel pause no hold on it that now please everything hey ", HALT_WORDS) }

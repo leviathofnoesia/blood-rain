@@ -1,0 +1,263 @@
+/// The part of the session that runs standing orders. They go on while the thinker works or rests.
+namespace blood_rain
+
+/// A picture older than this is not good enough to click on.
+pub const FRESH_MS: u64 = 250
+priv const MAX_ORDERS: u64 = 12
+
+/// How often one order may ask about the picture, how old an answer may be, and when to stop waiting for one.
+priv const ASK_MS: u64 = 500
+priv const OLD_MS: u64 = 3000
+
+/// An order that runs. `asked` is when it last asked about a picture, or 0 when it waits for no answer. `control` is the one the person said yes for, or 0.
+/// `doubted` if the thinker had to look for its thing since it last ran.
+pub struct Standing { id: u64, doubted: bool, order: Order, at: Target, window: u64, control: u64, run: u64, next_at: u64, fails: u64, was: bool, print: u64, asked: u64 }
+
+fn Session.start_order(mut c: Session, now: u64, move line: Line, place: Place, approved: bool, mut out: Vec<Effect>) {
+    // The app writes it down, and Tear checks it.
+    let shown = line.clone()
+    let Line { op, at, .. } = move line
+    let .Order { order } = move op else { return }
+    c.end_named(order.name, mut out)
+    if c.orders.len() >= MAX_ORDERS { out.push(.Note { text: "There are too many standing orders. \"${order.name}\" was not started." }); return }
+    c.made += 1
+    let was = if c.screen is .Some(s) { if order.when is .Text { text } { shows(s, text) } else { false } } else { false }
+    let print: u64 = if order.when is .Turns { .. } { 0 } else if c.screen is .Some(s) { s.print } else { 0 }
+    c.orders.push(Standing { id: c.made, doubted: false, order: move order, at: move at, window: place.window, control: if approved { place.control } else { 0 }, run: 0, next_at: now, fails: 0, was, print, asked: 0 })
+    c.watch(mut out)
+    out.push(.Tell { line: move shown, around: .None })
+}
+
+/// Ends the order with this name, or all of them for an empty one.
+fn Session.end_named(mut c: Session, name: str, mut out: Vec<Effect>) {
+    if name.is_empty() { c.end_orders(0, mut out); return }
+    for i in 0..c.orders.len() { if c.orders[i].order.name == name { let id = c.orders[i].id; c.end_orders(id, mut out); return } }
+}
+
+/// Ends one order by its number, or all of them for 0.
+fn Session.end_orders(mut c: Session, id: u64, mut out: Vec<Effect>) {
+    if c.orders.is_empty() { return }
+    let keep: Vec<Standing> = Vec.new()
+    let all = std.mem.take(mut c.orders)
+    for o in move all {
+        if id != 0 && o.id != id { keep.push(move o); continue }
+        if o.order.task is .Label { .. } { out.push(.Tell { line: Line { n: 0, op: .Erase { id: "order ${o.order.name}" }, at: .Named { name: "" }, careful: false }, around: .None }) }
+    }
+    c.orders = move keep
+    c.watch(mut out)
+}
+
+priv fn Session.watch(c: Session, mut out: Vec<Effect>) {
+    let seeks: Vec<Seek> = Vec.new()
+    for o in c.orders { if o.order.when is .Sight { thing } { seeks.push(Seek { order: o.id, window: o.window, thing: thing.clone(), follow: o.order.task is .Label { .. }, clicks: o.order.task is .Click { .. } }) } }
+    out.push(.Watch { seeks: move seeks })
+}
+
+fn Session.found(mut c: Session, now: u64, order: u64, window: u64, at: Spot, seen: u64, mut out: Vec<Effect>) {
+    if !c.on || now > seen + FRESH_MS || seen < c.acted_at || c.hands == .Yours { return }
+    for i in 0..c.orders.len() {
+        if c.orders[i].id != order || c.orders[i].window != window { continue }
+        c.fire(now, i, .Some(at), mut out)
+        return
+    }
+}
+
+/// The model that looks for an order's thing is not sure. The thinker sees better, so it looks once. It costs time and
+/// money, so never again before the order has run.
+fn Session.doubt(mut c: Session, order: u64, mut out: Vec<Effect>) {
+    if !c.on || c.early || c.hands == .Yours || c.thought.open || !c.thought.queue.is_empty() || c.want.is_some() { return }
+    for i in 0..c.orders.len() {
+        if c.orders[i].id != order || c.orders[i].doubted { continue }
+        c.orders[i].doubted = true
+        out.push(.Note { text: "The standing order \"${c.orders[i].order.name}\" may see its thing now, but is not sure. If it is there, do once what the order would do. If not, do nothing. The order goes on either way." })
+        c.wake()
+        c.doubt = order
+        return
+    }
+}
+
+/// The order found its thing by itself, so nobody waits for what the thinker makes of it.
+priv fn Session.settle(mut c: Session, order: u64, mut out: Vec<Effect>) {
+    if c.doubt != order { return }
+    c.doubt = 0
+    if (c.want is .Some(w) && w == .Woke) || (c.thought.why == .Woke && (c.thought.open || !c.thought.queue.is_empty())) { c.drop_thought(mut out) }
+}
+
+/// An order wants the thinker. If a plan is under way, the note in the story has to do.
+priv fn Session.wake(mut c: Session) { if !c.thought.open && c.thought.queue.is_empty() { c.want = .Some(.Woke); c.rest = false; c.doubt = 0 } }
+
+fn Session.run_timers(mut c: Session, now: u64, mut out: Vec<Effect>) {
+    for i in 0..c.orders.len() {
+        let .Every { ms } = c.orders[i].order.when else { continue }
+        if now < c.orders[i].next_at { continue }
+        // Keep the beat, but never catch up in a burst.
+        let next = c.orders[i].next_at + ms
+        c.orders[i].next_at = if next > now { next } else { now + ms }
+        c.fire(now, i, .None, mut out)
+        return
+    }
+}
+
+/// Orders that wait for the screen. Both fire on the change, not for as long as it stays.
+fn Session.wake_orders(mut c: Session, now: u64, s: Screen, mut out: Vec<Effect>) {
+    if c.hands != .Free { return }
+    for i in 0..c.orders.len() {
+        if c.orders[i].window != s.window || c.orders[i].order.when is .Turns { .. } { continue }
+        let hit = false
+        if c.orders[i].order.when is .Text { text } {
+            let is = shows(s, text)
+            hit = is && !c.orders[i].was
+            c.orders[i].was = is
+        }
+        if c.orders[i].order.when is .Change { hit = c.orders[i].print != s.print }
+        c.orders[i].print = s.print
+        if !hit { continue }
+        c.screen = .Some(s.clone())
+        c.fire(now, i, .None, mut out)
+        return
+    }
+}
+
+/// True if the newest screen is new to an order that asks about pictures. Our own action makes a screen old.
+priv fn Session.is_news(c: Session, o: Standing) -> bool {
+    let .Some(s) = c.screen else { return false }
+    c.hands == .Free && o.order.when is .Turns { .. } && o.asked == 0 && o.window == s.window && o.print != s.print && (c.acted_at == 0 || c.saw_at > c.acted_at)
+}
+
+/// When the next question is due, or when to stop waiting for an answer.
+fn Session.next_question(c: Session) -> Option<u64> {
+    let at: Option<u64> = .None
+    for o in c.orders {
+        let t = if o.asked != 0 { o.asked + OLD_MS } else if c.is_news(o) { o.next_at } else { continue }
+        at = .Some(if at is .Some(x) { std.num.min(x, t) } else { t })
+    }
+    at
+}
+
+/// Sends the newest picture for each order that waits for something to become true. One question at a time each.
+fn Session.ask_pictures(mut c: Session, now: u64, mut out: Vec<Effect>) {
+    if !c.on { return }
+    for i in 0..c.orders.len() {
+        if c.orders[i].asked != 0 && now >= c.orders[i].asked + OLD_MS { c.orders[i].asked = 0; c.orders[i].print = 0 }
+        if !c.is_news(c.orders[i]) || now < c.orders[i].next_at { continue }
+        let .Turns { state } = c.orders[i].order.when else { continue }
+        out.push(.Judge { order: c.orders[i].id, state: state.clone() })
+        c.orders[i].asked = now
+        c.orders[i].next_at = now + ASK_MS
+        if c.screen is .Some(s) { c.orders[i].print = s.print }
+    }
+}
+
+/// Fires once when the answer turns to yes. An answer about a screen from before our last action does not count.
+fn Session.judged(mut c: Session, now: u64, order: u64, yes: bool, sure: bool, mut out: Vec<Effect>) {
+    for i in 0..c.orders.len() {
+        if c.orders[i].id != order || c.orders[i].asked == 0 { continue }
+        let asked = c.orders[i].asked
+        c.orders[i].asked = 0
+        let same = if c.screen is .Some(s) { s.window == c.orders[i].window } else { false }
+        if c.hands != .Free || !same || now >= asked + OLD_MS || asked <= c.acted_at { c.orders[i].print = 0; return }
+        if !sure { return }
+        if !yes { c.orders[i].was = false; return }
+        if c.orders[i].was { return }
+        let runs = c.orders[i].run
+        c.orders[i].was = true
+        c.fire(now, i, .None, mut out)
+        // It could not run, for example because its button is not there yet. Ask again soon.
+        for k in 0..c.orders.len() { if c.orders[k].id == order && c.orders[k].run == runs { c.orders[k].was = false; c.orders[k].print = 0 } }
+        return
+    }
+}
+
+/// Where a label goes that follows nothing. Without a place it is the upper left of the window.
+priv fn Session.place_of(c: Session, at: Target) -> Option<Spot> {
+    let .Some(s) = c.screen else { return .None }
+    if at is .Point { x, y } { return .Some(Spot { x, y }) }
+    for x in s.controls {
+        if at is .Named { name } { if !name.is_empty() && x.name == name { return .Some(Spot { x: x.x, y: x.y + x.h + 6 }) } }
+        if x.id == s.window && at is .Named { name } && name.is_empty() { return .Some(Spot { x: x.x + 40, y: x.y + 60 }) }
+    }
+    .None
+}
+
+priv fn shows(s: Screen, text: str) -> bool {
+    let want = stem(std.text.lower(text))
+    for x in s.controls { if x.kind != BEHIND && std.text.lower(x.name).contains(want) { return true } }
+    false
+}
+
+/// One word also matches with another ending, because a model writes "fails" where the page says "failed".
+priv fn stem(move word: str) -> str {
+    if word.contains(" ") { return word }
+    for end in ["ing", "ed", "s"] { if word.ends_with(end) && word.len() >= end.len() + 4 { return "${word[0..word.len() - end.len()]}" } }
+    word
+}
+
+/// Runs an order once, if the hands are free and it is still what the person allowed.
+priv fn Session.fire(mut c: Session, now: u64, i: u64, spot: Option<Spot>, mut out: Vec<Effect>) {
+    let id = c.orders[i].id
+    let name = c.orders[i].order.name.clone()
+    let run = c.orders[i].run
+    match c.orders[i].order.task {
+        .Say { text } => out.push(.Tell { line: Line { n: 0, op: .Say { text: c.orders[i].order.fill(text, run) }, at: .Named { name: "" }, careful: false }, around: .None })
+        .Label { text, colour, size } => if (if spot.is_some() { spot } else { c.place_of(c.orders[i].at) }) is .Some(p) {
+            let mark = Mark { id: "order $name", shape: "text", points: [Spot { x: p.x, y: p.y }], text: c.orders[i].order.fill(text, run), colour, size }
+            out.push(.Tell { line: Line { n: 0, op: .Draw { mark: move mark }, at: .Named { name: "" }, careful: false }, around: .None })
+        }
+        .Think { about } => {
+            out.push(.Note { text: "The standing order \"$name\" noticed it: $about" })
+            c.wake()
+        }
+        _ => {
+            if c.hands != .Free { return }
+            let .Some(op) = c.orders[i].order.op(run) else { return }
+            let at: Target = if spot is .Some(p) { .Point { x: p.x, y: p.y } } else { c.orders[i].at.clone() }
+            let .Some(s) = c.screen else { return }
+            if s.window != c.orders[i].window { return }
+            let control: u64 = 0
+            let from = spot ?? Spot { x: 0, y: 0 }
+            let under = ""
+            if spot is .Some(p) {
+                // The thing was found in a newer picture than the list, so the list only has to say what it is on.
+                if s.under(p.x, p.y) is .Some(x) { control = x.id; under = x.name.clone() }
+            } else {
+                // Its place may be gone for a moment. Then this turn is skipped.
+                let .Some((h, _)) = c.ends_of(op, at) else { return }
+                control = h.control
+                from = h.spot
+                under = s.name_of(h)
+            }
+            let r = risk_of(op, under, "")
+            // The person described the thing itself, so it does not need a name.
+            if r == .Unnamed && (spot.is_some() || c.orders[i].control == control || c.may_use(s.window, control)) { r = .None }
+            if r == .Risky && spot.is_none() && c.orders[i].control != 0 && c.orders[i].control == control { r = .None }
+            if r != .None {
+                out.push(.Note { text: "The standing order \"$name\" ended, because it would now use \"$under\", and that needs a yes of its own." })
+                c.end_orders(id, mut out)
+                c.wake()
+                return
+            }
+            c.start(now, Line { n: 0, op: move op, at: move at, careful: false }, Place { window: s.window, control, to: 0 }, from, from, id, mut out)
+        }
+    }
+    c.orders[i].run += 1
+    c.orders[i].doubted = false
+    c.settle(id, mut out)
+    let times = c.orders[i].order.times
+    if times != 0 && run + 1 >= times {
+        out.push(.Note { text: "The standing order \"$name\" has run $times times and is over." })
+        c.end_orders(id, mut out)
+        c.wake()
+    }
+}
+
+fn Session.order_did(mut c: Session, order: u64, ok: bool, mut out: Vec<Effect>) {
+    for i in 0..c.orders.len() {
+        if c.orders[i].id != order { continue }
+        c.orders[i].fails = if ok { 0 } else { c.orders[i].fails + 1 }
+        if c.orders[i].fails < 3 { return }
+        out.push(.Note { text: "The standing order \"${c.orders[i].order.name}\" ended, because its input did not arrive." })
+        c.end_orders(order, mut out)
+        c.wake()
+        return
+    }
+}

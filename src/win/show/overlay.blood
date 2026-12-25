@@ -1,0 +1,194 @@
+/// What the person sees: a panel with text, buttons and a box to type in, and rings around things.
+/// All of it is left out of the pictures that go to the models. Use it on the shell's thread.
+namespace blood_rain.win
+
+@repr(C) @derive(Copy) priv struct Monitor { size: u32, all: Rect, work: Rect, flags: u32 }
+
+pub shareable extern service Ui {
+    fn create(ex: u32, @ptr class: [u16], @ptr title: [u16], style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, inst: u64, arg: u64) -> u64 = "CreateWindowExW";
+    fn destroy(h: u64) -> i32 = "DestroyWindow";
+    fn show(h: u64, how: i32) -> i32 = "ShowWindow";
+    fn front(h: u64) -> i32 = "SetForegroundWindow";
+    fn place(h: u64, after: i64, x: i32, y: i32, w: i32, h2: i32, flags: u32) -> i32 = "SetWindowPos";
+    fn style(h: u64, what: i32, v: u64) -> u64 = "SetWindowLongPtrW";
+    fn set(h: u64, m: u32, w: u64, l: u64) -> i64 = "SendMessageW";
+    fn set_text(h: u64, m: u32, w: u64, @ptr l: [u16]) -> i64 = "SendMessageW";
+    fn read(h: u64, m: u32, w: u64, @ptr mut l: [u16]) -> i64 = "SendMessageW";
+    fn unseen(h: u64, how: u32) -> i32 = "SetWindowDisplayAffinity";
+    fn hotkey(h: u64, id: i32, keys: u32, code: u32) -> i32 = "RegisterHotKey";
+    fn drop_hotkey(h: u64, id: i32) -> i32 = "UnregisterHotKey";
+    fn monitor(h: u64, how: u32) -> u64 = "MonitorFromWindow";
+    fn monitor_at(at: u64, how: u32) -> u64 = "MonitorFromPoint";
+    fn monitor_info(m: u64, mut out: Monitor) -> i32 = "GetMonitorInfoW";
+    fn dpi(h: u64) -> u32 = "GetDpiForWindow";
+    fn tell(h: u64, @ptr text: [u16], @ptr title: [u16], how: u32) -> i32 = "MessageBoxW";
+    fn sharing_terminal(@ptr mut pids: [u32], n: u32) -> u32 = "GetConsoleProcessList";
+    fn leave_terminal() -> i32 = "FreeConsole";
+}
+
+/// What the person asked for through the panel or the keyboard.
+pub enum Press { Open, No, Close, Stop, Quit, Send { words: str } }
+
+@derive(Copy, Eq) priv enum Button { Stop, Send, Talk, Close, Quit }
+
+@derive(Copy) priv struct Spot2 { button: Button, r: Rect }
+
+/// `card` is the approval on show, or 0. `back` is the window that gets the keyboard after typing.
+/// `drawn` stays on the screen until it is replaced, erased or stopped.
+pub struct Overlay {
+    panel: u64, ink: u64, edit: u64, pill: u64, arrow: Arrow
+    live: bool, can_hear: bool, ears: bool, status: str, text: str, until: u64, drawn: Vec<blood_rain.Mark>
+    typing: bool, card: u64, card_at: u64, answer: bool, talk: bool, back: u64
+    spots: Vec<Spot2>, corner: Point, seen: str, letters: blood_rain.letters.Letters
+}
+
+priv const LAYERED: u32 = 0x080800A8
+priv const READ_MS: u64 = 5000
+/// A key pressed for something else just as the card appears must not count as a yes.
+priv const CARD_GUARD_MS: u64 = 600
+
+priv const DARK: u32 = 0xF2141416
+priv const LINE: u32 = 0xFF3A3A40
+priv const WHITE: u32 = 0xFFFFFFFF
+priv const SOFT: u32 = 0xFFC9C9D1
+priv const RED: u32 = 0xFFFF3B30
+priv const KEY: u32 = 0xFF2A2A30
+
+/// `.None` if the hotkey is taken, which means that Blood Rain is already running.
+/// `fonts` is the folder with the fonts of Windows.
+pub fn Overlay.open(fonts: str) -> Option<Overlay> needs { std.sys.Fs, Win32, Ui } {
+    if Ui.hotkey(0, 1, 0x4006, 32) == 0 { return .None }
+    let class = std.sys.utf8_to_utf16_nul("STATIC")
+    let name = std.sys.utf8_to_utf16_nul("Blood Rain")
+    let ink = Ui.create(LAYERED, class, name, 0x80000000, 0, 0, 1, 1, 0, 0, 0, 0)
+    let panel = Ui.create(LAYERED, class, name, 0x80000100, 0, 0, 1, 1, 0, 0, 0, 0)
+    let edit = Ui.create(0x88, std.sys.utf8_to_utf16_nul("EDIT"), std.sys.utf8_to_utf16_nul(""), 0x80000080, 0, 0, 1, 1, panel, 0, 0, 0)
+    let pill = Ui.create(LAYERED, class, name, 0x80000000, 0, 0, 1, 1, 0, 0, 0, 0)
+    let arrow = Ui.create(LAYERED, class, name, 0x80000000, 0, 0, 1, 1, 0, 0, 0, 0)
+    for h in [ink, panel, edit, pill, arrow] { let _ = Ui.unseen(h, 0x11) }
+    let letters = blood_rain.letters.Letters.new(fonts)
+    letters.warm()
+    .Some(Overlay {
+        panel, ink, edit, pill, arrow: Arrow.new(arrow), live: false, can_hear: false, ears: false, status: "", text: "", until: 0, drawn: Vec.new(),
+        typing: false, card: 0, card_at: 0, answer: false, talk: false, back: 0, spots: Vec.new(), corner: Point { x: 0, y: 0 }, seen: "", letters,
+    })
+}
+
+pub fn Overlay.close(o: Overlay) needs { Ui } {
+    for id in [1i32, 2, 3] { let _ = Ui.drop_hotkey(0, id) }
+    for h in [o.edit, o.panel, o.ink, o.pill, o.arrow.window] { let _ = Ui.destroy(h) }
+}
+
+/// One short line about what is going on.
+pub fn Overlay.note(mut o: Overlay, move text: str) { o.status = move text }
+
+/// A short text for the person. It goes away once they have had time to read it.
+pub fn Overlay.say(mut o: Overlay, text: str) needs { Win32 } {
+    let now = Win32.ticks()
+    o.text = if o.text.is_empty() || now + READ_MS > o.until + 1500 { text.clone() } else { "${o.text}\n$text" }
+    o.until = now + READ_MS + o.text.len() * 60
+}
+
+/// Puts a drawing on the screen, in the place of the one with the same id.
+pub fn Overlay.draw_mark(mut o: Overlay, move mark: blood_rain.Mark) needs { std.sys.Fs, Win32, Gdi, Paint, Ui } {
+    let keep: Vec<blood_rain.Mark> = Vec.new()
+    for m in o.drawn { if m.id != mark.id { keep.push(m.clone()) } }
+    keep.push(move mark)
+    o.drawn = move keep
+    o.draw_marks()
+}
+
+/// Takes one drawing away, or all of them and the text for "".
+pub fn Overlay.erase(mut o: Overlay, id: str) needs { std.sys.Fs, Win32, Gdi, Paint, Ui } {
+    let keep: Vec<blood_rain.Mark> = Vec.new()
+    if !id.is_empty() { for m in o.drawn { if m.id != id { keep.push(m.clone()) } } } else { o.text = "" }
+    o.drawn = move keep
+    o.draw_marks()
+}
+
+/// Asks for a yes next to the place where it would happen.
+pub fn Overlay.ask(mut o: Overlay, card: u64, what: str, at: blood_rain.Spot) needs { std.sys.Fs, Win32, Gdi, Paint, Ui } {
+    o.card = card
+    o.card_at = Win32.ticks()
+    o.answer = false
+    o.arrow.go(at)
+    o.show_pill(what, at)
+    let _ = Ui.hotkey(0, 2, 0x4000, 9)
+    let _ = Ui.hotkey(0, 3, 0x4000, 27)
+}
+
+pub fn Overlay.drop_card(mut o: Overlay) needs { Ui } {
+    if o.card == 0 { return }
+    o.card = 0
+    o.answer = false
+    let _ = Ui.show(o.pill, 0)
+    let _ = Ui.drop_hotkey(0, 2)
+    let _ = Ui.drop_hotkey(0, 3)
+}
+
+pub fn Overlay.start_typing(mut o: Overlay) needs { Win32, Ui } {
+    if !o.typing { o.back = Win32.foreground() }
+    o.typing = true
+    let _ = Ui.set_text(o.edit, 12, 0, std.sys.utf8_to_utf16_nul(""))
+}
+
+/// Gives the keyboard back to the window the person was in.
+pub fn Overlay.stop_typing(mut o: Overlay) needs { Win32, Ui } {
+    if !o.typing { return }
+    o.typing = false
+    if Win32.foreground() == o.edit { let _ = Ui.front(o.back) }
+    let _ = Ui.show(o.edit, 0)
+}
+
+/// Turns one of our window messages into what the person meant.
+pub fn Overlay.read(mut o: Overlay, m: Msg) -> Option<Press> needs { Win32, Ui } {
+    if m.message == 0x312 {
+        if m.wparam == 1 { return .Some(if o.typing { .Close } else { .Open }) }
+        if o.card == 0 { return .None }
+        if m.wparam == 3 { return .Some(.No) }
+        if m.time.to_u64() >= (o.card_at + CARD_GUARD_MS) & 0xFFFFFFFF { o.answer = true }
+        return .None
+    }
+    if m.message == 0x100 {
+        if m.wparam == 13 { return .Some(o.words()) }
+        if m.wparam == 27 { return .Some(.Close) }
+        if m.wparam == 84 { o.talk = true }
+        if m.wparam == 81 { return .Some(.Quit) }
+        return .None
+    }
+    let at = Point { x: 0, y: 0 }
+    let _ = Win32.cursor(mut at)
+    for s in o.spots {
+        let (x, y) = (at.x - o.corner.x, at.y - o.corner.y)
+        if x < s.r.left || x >= s.r.right || y < s.r.top || y >= s.r.bottom { continue }
+        return match s.button {
+            .Stop => .Some(.Stop)
+            .Send => .Some(o.words())
+            .Talk => { o.talk = true; .None }
+            .Close => .Some(.Close)
+            .Quit => .Some(.Quit)
+        }
+    }
+    .None
+}
+
+/// True once, when the keys that said yes are up again. While they are held our input would mix with them.
+pub fn Overlay.answered(mut o: Overlay) -> bool needs { Win32 } {
+    if !o.answer || Win32.key_state(9) < 0 { return false }
+    o.answer = false
+    true
+}
+
+/// The same for the keys that ask to talk.
+pub fn Overlay.wants_to_talk(mut o: Overlay) -> bool needs { Win32 } {
+    if !o.talk || Win32.key_state(17) < 0 || Win32.key_state(84) < 0 { return false }
+    o.talk = false
+    o.typing
+}
+
+priv fn Overlay.words(o: Overlay) -> Press needs { Ui } {
+    let units: Vec<u16> = Vec.filled(4000, 0)
+    let n = Ui.read(o.edit, 13, 4000, mut units)
+    let words = std.text.trim(std.sys.utf16_to_utf8(units.slice(0, n.to_u64())) ?? "")
+    if words.is_empty() { .Close } else { .Send { words: "$words" } }
+}

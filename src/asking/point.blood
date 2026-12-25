@@ -1,0 +1,123 @@
+/// Lets a model that can only choose from a list point at anything in a picture. The picture gets a
+/// numbered ruler along two edges, and the model says which numbers are level with the thing.
+namespace blood_rain
+
+priv const LONG_SIDE: u64 = 32
+priv const SHORT_SIDE: u64 = 20
+/// The digits 0 to 9, 3 wide and 5 high, row by row.
+priv const DIGITS: str = "111101101101111010110010010111111001111100111111001111001111101101111001001111100111001111111100111101111111001001001001111101111101111111101111001111"
+/// For a thing that is plain to see: how likely it is there, how far apart box and ruler may be, and how large it may be, as a share of the picture.
+priv const PLAIN: f64 = 0.9
+priv const SAME: f64 = 0.03
+priv const SMALL_THING: f64 = 0.06
+
+/// How many numbers there are along the top and along the left.
+priv fn numbers(p: Area) -> (u64, u64) { if p.w >= p.h { (LONG_SIDE, SHORT_SIDE) } else { (SHORT_SIDE, LONG_SIDE) } }
+
+/// The width of the ruler.
+priv const MARGIN: u64 = 22
+
+/// How large the part and the whole picture with the ruler are: `edge` is the longest its long side may be.
+priv fn ruled_size(part: Area, edge: u64) -> (u64, u64, u64, u64) {
+    let (long, room) = (std.num.max(part.w, part.h), edge - MARGIN)
+    let (w, h) = (std.num.max(part.w * room / long, 1), std.num.max(part.h * room / long, 1))
+    (w, h, std.num.max(w + MARGIN, SHORTEST), std.num.max(h + MARGIN, SHORTEST))
+}
+
+/// A part of the picture with the ruler, at the size that the model sees.
+pub fn Picture.ruled(p: Picture, part: Area, edge: u64) -> Picture needs { std.tasks.Tasks } {
+    let (w, h, wide, high) = ruled_size(part, edge)
+    let out = Picture.blank(wide, high, 0xFF000000)
+    out.paste(p, part, Area { x: MARGIN, y: MARGIN, w, h })
+    let (across, down) = numbers(part)
+    for i in 0..across { out.write(i, MARGIN + (2 * i + 1) * w / (2 * across), MARGIN / 2, MARGIN / 9, 0xFFFFFFFF, 0xFF000000) }
+    for i in 0..down { out.write(i, MARGIN / 2, MARGIN + (2 * i + 1) * h / (2 * down), MARGIN / 9, 0xFFFFFFFF, 0xFF000000) }
+    out
+}
+
+/// Writes a number with its middle at `x`, `y`. `k` is the size of one dot.
+fn Picture.write(mut p: Picture, n: u64, x: u64, y: u64, k: u64, ink: u32, paper: u32) {
+    let text = "$n"
+    let (wide, high) = ((text.len() * 4 - 1) * k, 5 * k)
+    for py in std.num.max(y, high / 2 + k) - high / 2 - k..std.num.min(y + high / 2 + k, p.h) {
+        for px in std.num.max(x, wide / 2 + k) - wide / 2 - k..std.num.min(x + wide / 2 + k, p.w) { p.pixels[py * p.w + px] = paper }
+    }
+    for a in 0..text.len() {
+        for b in 0..15u64 {
+            if DIGITS.byte((text.byte(a).to_u64() - 48) * 15 + b) != 49 { continue }
+            for i in 0..k * k {
+                let px = x + (a * 4 + b % 3) * k + i % k
+                let py = y + (b / 3) * k + i / k
+                if px < wide / 2 || py < high / 2 { continue }
+                if px - wide / 2 < p.w && py - high / 2 < p.h { p.pixels[(py - high / 2) * p.w + px - wide / 2] = ink }
+            }
+        }
+    }
+}
+
+/// The questions about a picture made by `ruled`, for a service with TypeSafe's `/systemone`. The picture is `screen`.
+/// The words are what a person says, so they need not describe the thing.
+pub fn Area.point_questions(part: Area, what: str) -> str {
+    let (across, down) = numbers(part)
+    let wish = "A person wants this: \"$what\"."
+    let out = "{"
+    for (name, side, n) in [("x", "top", across), ("y", "left", down)] {
+        out.push("\"$name\":{\"type\":\"choice\",\"instructions\":${std.json.encode("$wish Which number of the ruler along the $side edge of `screen` is level with the middle of what they should click?")},\"criteria\":{")
+        for i in 0..n { out.push("${if i > 0 { "," } else { "" }}\"n$i\":\"$i\"") }
+        out.push("}},")
+    }
+    out.push("\"box\":{\"type\":\"box\",\"instructions\":${std.json.encode("$wish Where on `screen` is what they should click?")}},")
+    out.push("\"there\":{\"type\":\"noul\",\"instructions\":${std.json.encode("$wish Does `screen` show something to click for exactly that?")}}}")
+    out
+}
+
+/// What the answers say: where the thing is, how likely it is there at all, and if it is `plain`: small, with the box and the ruler at the same place.
+pub struct Pointing { at: Patch, there: f64, plain: bool }
+
+/// On 200 real screens, the box was at the right place 165 times and the ruler 112 times. Among lookalikes the ruler
+/// is the better one. Where both agree about a small thing, one look is enough.
+pub fn Picture.placed(p: Picture, part: Area, edge: u64, answers: std.json.Value) -> Option<Pointing> {
+    let there = answers.get_view("there")?.get_view("noul")?.as_f64()?
+    let (across, down) = numbers(part)
+    let (w, h, wide, high) = ruled_size(part, edge)
+    let b = answers.get_view("box")?.get_view("box")?
+    let (l, r) = (on_part(b.get_view("left")?.as_f64()?, wide, w), on_part(b.get_view("right")?.as_f64()?, wide, w))
+    let (t, d) = (on_part(b.get_view("top")?.as_f64()?, high, h), on_part(b.get_view("bottom")?.as_f64()?, high, h))
+    let (x, y) = (level(answers.get_view("x")?, across)?, level(answers.get_view("y")?, down)?)
+    let plain = there >= PLAIN && apart_by(x, (l + r) / 2.0) < SAME && apart_by(y, (t + d) / 2.0) < SAME && r - l < SMALL_THING && d - t < SMALL_THING
+    let (x, y) = if plain { (x, y) } else { ((l + r) / 2.0, (t + d) / 2.0) }
+    let spot = Spot { x: p.x + (part.x.to_f64() + x * part.w.to_f64()).to_i32(), y: p.y + (part.y.to_f64() + y * part.h.to_f64()).to_i32() }
+    .Some(Pointing { at: Patch.of(on_thing(p, spot, std.num.max(BESIDE * part.w / p.w, 1)), (r - l) * part.w.to_f64(), (d - t) * part.h.to_f64()), there, plain })
+}
+
+/// From a share of the picture with the ruler to a share of the part that it shows.
+priv fn on_part(at: f64, whole: u64, part: u64) -> f64 { std.num.min(std.num.max((at * whole.to_f64() - MARGIN.to_f64()) / part.to_f64(), 0.0), 0.999) }
+
+priv fn apart_by(a: f64, b: f64) -> f64 { if a > b { a - b } else { b - a } }
+
+/// The numbers are some 30 pixels apart, so the model may point a little beside a small thing.
+fn on_thing(p: Picture, spot: Spot, far: u64) -> Spot { if thing_near(p, spot, far) is .Some((_, on)) { on } else { spot } }
+
+/// How far along the ruler, from 0 to 1. The numbers next to the likeliest one say where in between it is.
+priv fn level(answer: std.json.Value, n: u64) -> Option<f64> {
+    let list = answer.get_view("probabilities")?
+    let chance: Vec<f64> = Vec.new()
+    let best: u64 = 0
+    for i in 0..n {
+        chance.push(list.get_view("n$i")?.as_f64()?)
+        if chance[i] > chance[best] { best = i }
+    }
+    let (sum, all) = (0.0f64, 0.0f64)
+    for i in std.num.max(best, 1) - 1..std.num.min(best + 2, n) {
+        sum += (i.to_f64() + 0.5) * chance[i]
+        all += chance[i]
+    }
+    if all > 0.0 { .Some(sum / all / n.to_f64()) } else { .None }
+}
+
+/// True if both pictures show the same place with the same pixels.
+pub fn Picture.equals(a: Picture, b: Picture) -> bool {
+    if a.x != b.x || a.y != b.y || a.w != b.w || a.h != b.h { return false }
+    for i in 0..a.pixels.len() { if a.pixels[i] != b.pixels[i] { return false } }
+    true
+}

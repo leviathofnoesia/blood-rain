@@ -1,0 +1,66 @@
+/// Where a line would land on the newest screen, and whether that needs a yes.
+namespace blood_rain
+
+/// The control a line is about. A ring around one point is about the control there, so that a new ring from
+/// a point is as big as the first one from a name.
+fn Session.around(c: Session, line: Line) -> Option<Control> {
+    let .Some(s) = c.screen else { return .None }
+    let at = line.at
+    if line.op is .Draw { mark } { if mark.shape == "ring" && mark.points.len() == 1 { return s.under(mark.points[0].x, mark.points[0].y) } }
+    if at is .Named { name } { if !name.is_empty() { if s.hit(at, c.thought.grid) is .Some(h) { if h.index is .Some(i) { return .Some(s.controls[i].clone()) } } } }
+    .None
+}
+
+fn Session.ends(c: Session) -> Option<(Hit, Hit)> { if c.thought.queue.is_empty() { .None } else { c.ends_of(c.thought.queue[0].op, c.thought.queue[0].at) } }
+
+/// Where an action starts on the latest screen, and where it ends if it is a drag. An empty name is the
+/// window itself, which only keys and scrolling can use.
+fn Session.ends_of(c: Session, op: Op, at: Target) -> Option<(Hit, Hit)> {
+    let .Some(s) = c.screen else { return .None }
+    let whole = at is .Named { name } && name.is_empty()
+    let keys = op is .Key { .. }
+    if op is .Order { order } {
+        keys = order.task is .Keys { .. }
+        let own_place = order.when is .Sight { .. } || order.op(0).is_none()
+        if own_place { return .Some((s.itself(), s.itself())) }
+    }
+    if whole && !keys && !(op is .Scroll { .. }) { return .None }
+    let from = s.itself()
+    if !whole { let .Some(h) = s.hit(at, c.thought.grid) else { return .None }; from = h }
+    // Only a switch may aim at a window behind, and at nothing else.
+    if s.is_behind(from) != (op is .Switch { .. }) { return .None }
+    if op is .Drag { to } {
+        let .Some(end) = s.hit(to, c.thought.grid) else { return .None }
+        if s.is_behind(end) { return .None }
+        return .Some((from, end))
+    }
+    if keys { let .Some(k) = s.keys_go_to(from) else { return .None }; from = k }
+    .Some((from, Hit { control: 0, index: .None, spot: from.spot }))
+}
+
+fn Session.landing(c: Session) -> Option<Place> {
+    let .Some(s) = c.screen else { return .None }
+    let .Some((from, to)) = c.ends() else { return .None }
+    .Some(Place { window: s.window, control: from.control, to: to.control })
+}
+
+/// The names at the two ends. The second is empty unless the line is a drag.
+fn Session.names(c: Session) -> (str, str) {
+    let .Some(s) = c.screen else { return ("", "") }
+    let .Some((from, to)) = c.ends() else { return ("", "") }
+    (s.name_of(from), s.name_of(to))
+}
+
+fn Session.risk(c: Session) -> Risk {
+    let (name, to) = c.names()
+    let line = c.thought.queue[0]
+    if line.careful { return .Risky }
+    let r = risk_of(line.op, name, to)
+    if r == .Unnamed { if c.landing() is .Some(p) { if c.may_use(p.window, p.control) && (p.to == 0 || c.may_use(p.window, p.to)) { return .None } } }
+    r
+}
+
+fn Session.may_use(c: Session, window: u64, control: u64) -> bool {
+    for a in c.areas { if a.0 == window && a.1 == control { return true } }
+    false
+}

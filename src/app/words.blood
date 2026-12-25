@@ -1,0 +1,52 @@
+/// What the desk does with the person's words.
+namespace blood_rain.app
+
+/// Takes in what the ears wrote down.
+fn Desk.hear(mut d: Desk, s: blood_rain.win.Said, w: Wires) needs { std.sys.Stdio, blood_rain.win.Win32 } {
+    // A guess that comes after the end of its sentence is late.
+    if !d.shell.session.on || s.id < d.sentence || (s.early && s.id == d.sentence) { return }
+    if s.early {
+        if s.id != d.begun { d.begun = s.id; w.warm() }
+        if blood_rain.is_halt(s.text) { d.tell(.Quiet); return }
+        // A card waits for a yes or a no, and that must be the whole sentence.
+        if !s.still || s.text.is_empty() || plain(s.text) == plain(d.story.early) || d.shell.session.hands == .Asking { return }
+        d.listen(s.text, true, false)
+        return
+    }
+    d.sentence = s.id
+    if !s.text.is_empty() { d.listen(s.text, false, false) } else { d.story.hear("", false) }
+}
+
+/// Takes in what the person said or typed. `early` while the sentence is not finished.
+fn Desk.listen(mut d: Desk, text: str, early: bool, typed: bool) needs { std.sys.Stdio, blood_rain.win.Win32 } {
+    say("${if early { "..." } else { "<" }} $text")
+    let same = !early && plain(d.story.early) == plain(text)
+    d.story.hear(text, early)
+    if !early && d.shell.session.hands == .Asking && blood_rain.is_yes(text) { let card = d.overlay.card; d.tell(.Yes { card }); return }
+    if !early && blood_rain.is_halt(text) { d.tell(.Quiet); return }
+    d.follow(text, same)
+    d.tell(.Words { early, same, typed })
+}
+
+/// A press on one of our own buttons counts as words, but never as the yes of a card.
+fn Desk.choose(mut d: Desk, text: str) needs { std.sys.Stdio, blood_rain.win.Win32 } {
+    say("< $text")
+    d.story.hear(text, false)
+    d.follow(text, false)
+    d.tell(.Chose)
+}
+
+/// From now on `text` is what the person wants. `same` if the work on it has already begun.
+priv fn Desk.follow(mut d: Desk, text: str, same: bool) {
+    if !same { d.quick = blood_rain.Quick.new() }
+    d.words = text.clone()
+    d.typed = .None
+}
+
+/// Only letters, digits and spaces count when two sentences are compared.
+priv fn plain(text: str) -> str {
+    let out = ""
+    let low = std.bytes.of_str(std.text.lower(text))
+    for i in 0..low.len() { if (low[i] >= 97 && low[i] <= 122) || (low[i] >= 48 && low[i] <= 57) || low[i] >= 128 { out.push(std.text.from_utf8_lossy(low[i..i + 1])) } }
+    out
+}

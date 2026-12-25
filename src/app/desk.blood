@@ -1,0 +1,119 @@
+/// The main loop: carries the session's effects out and brings events back.
+namespace blood_rain.app
+
+struct Desk {
+    shell: blood_rain.win.Shell
+    overlay: blood_rain.win.Overlay
+    kit: blood_rain.win.Kit
+    /// What the person said last, the story for the thinker, and the newest screen.
+    words: str
+    story: blood_rain.Story
+    quick: blood_rain.Quick
+    sight: Option<blood_rain.win.Sight>
+    /// The box we typed in last and the text, since the person's last words.
+    typed: Option<(str, str)>
+    /// The number of the last sentence that is over, and of the last one that started.
+    sentence: u64
+    begun: u64
+    /// True while the person has the mouse, as last written on the terminal.
+    yours: bool
+    /// What the session wants done next.
+    out: Vec<blood_rain.Effect>
+}
+
+fn Desk.new(move shell: blood_rain.win.Shell, move overlay: blood_rain.win.Overlay) -> Desk {
+    Desk { shell: move shell, overlay: move overlay, kit: blood_rain.win.Kit.new(), words: "", story: blood_rain.Story.new(), quick: blood_rain.Quick.new(), sight: .None, typed: .None, sentence: 0, begun: 0, yours: false, out: Vec.new() }
+}
+
+fn Desk.tell(mut d: Desk, move e: blood_rain.Event) needs { blood_rain.win.Win32 } { d.shell.tell(move e, mut d.out) }
+
+/// Runs until the person quits, or until all is done when `once` is not empty. True if that went well.
+fn Desk.serve(mut d: Desk, w: Wires, flags: Flags, once: str, parts: std.sync.Channel<blood_rain.win.KitAsk>, pressed: std.sync.Channel<blood_rain.win.Pressed>) -> bool needs { std.sys.Stdio, Paper } {
+    if !once.is_empty() {
+        d.tell(.On)
+        d.listen(once, false, true)
+    }
+    loop {
+        let todo = std.mem.take(mut d.out)
+        for e in move todo {
+            let over: Option<bool> = if e is .Rest { text } { .Some(text.is_empty()) } else { .None }
+            d.carry_out(move e, w, flags, parts)
+            if over is .Some(well) { if !once.is_empty() && d.shell.session.orders.is_empty() { return well } }
+        }
+        if !d.out.is_empty() { continue }
+        d.show_state()
+        let gliding = d.overlay.arrow.glide()
+        d.shell.turn(if gliding { 8 } else { 50 }, mut d.out)
+        d.take_in(w, parts, pressed)
+        d.use_ears(flags)
+        if d.overlay.answered() { let card = d.overlay.card; d.tell(.Yes { card }) }
+        let mail = std.mem.take(mut d.shell.mail)
+        for m in mail { if d.overlay.read(m) is .Some(press) { if d.obey(move press, w, flags) { return true } } }
+        // Nothing may happen on the screen while the person is writing.
+        if d.overlay.typing { d.tell(.Touch) }
+    }
+}
+
+fn Desk.show_state(mut d: Desk) needs { std.sys.Stdio, Paper } {
+    if (d.shell.session.hands == .Yours) != d.yours {
+        d.yours = !d.yours
+        if !d.overlay.typing { say(if d.yours { "You have the mouse" } else { "You let go" }) }
+    }
+    d.overlay.live = d.shell.session.on
+    d.overlay.note(state_of(d.shell.session, d.overlay.ears))
+    d.overlay.draw()
+}
+
+/// Gives the session what the threads found since the last pass.
+fn Desk.take_in(mut d: Desk, w: Wires, parts: std.sync.Channel<blood_rain.win.KitAsk>, pressed: std.sync.Channel<blood_rain.win.Pressed>) needs { std.sys.Stdio, Paper } {
+    // What the eyes found is only good for a moment, so it comes first.
+    while w.eyes.find() is .Some(x) { d.tell(move x) }
+    while w.eyes.next() is .Some(x) {
+        d.tell(.Saw { screen: x.screen.clone() })
+        let sight = move x
+        // The thinker sees the whole desktop once after each change of window, also if it was not asked in between.
+        if sight.desk.is_empty() { if d.sight is .Some(old) { sight.desk = old.desk.clone() } }
+        d.sight = .Some(move sight)
+    }
+    while w.heard.try_recv() is .Ok(h) {
+        let blood_rain.win.Heard { event, trouble } = move h
+        d.warn(trouble)
+        let screen: Option<blood_rain.Screen> = if d.sight is .Some(s) { .Some(s.screen.clone()) } else { .None }
+        d.tell(blood_rain.limited(move event, d.words, d.story, d.typed, screen))
+    }
+    while w.said.try_recv() is .Ok(s) { if s.trouble.is_empty() { d.hear(s, w) } else { d.warn(s.trouble) } }
+    while pressed.try_recv() is .Ok(p) {
+        let (note, choice) = d.kit.did(parts, p)
+        if !d.shell.session.on { continue }
+        if !note.is_empty() { d.note(note) }
+        if !choice.is_empty() { d.choose(choice) }
+    }
+}
+
+fn Desk.warn(mut d: Desk, trouble: str) needs { std.sys.Stdio, blood_rain.win.Win32 } { if !trouble.is_empty() { say(trouble); d.overlay.say(trouble) } }
+
+/// The ears open and close with the keys that ask to talk, and close with the session.
+fn Desk.use_ears(mut d: Desk, flags: Flags) needs { blood_rain.win.Win32 } {
+    if d.overlay.wants_to_talk() { if d.overlay.can_hear { flags.open.store(1 - flags.open.load(.Acquire), .Release) } else { blood_rain.win.Win32.start_dictation() } }
+    if !d.shell.session.on { flags.open.store(0, .Release) }
+    d.overlay.ears = flags.open.load(.Acquire) == 1
+}
+
+/// Does what a press on the panel or one of our keys asks for. True if that is the end.
+fn Desk.obey(mut d: Desk, move press: blood_rain.win.Press, w: Wires, flags: Flags) -> bool needs { std.sys.Stdio, blood_rain.win.Win32, blood_rain.win.Ui } {
+    match move press {
+        // With ears the first press only starts to listen. The next one opens the box.
+        .Open => {
+            let fresh = !d.shell.session.on
+            w.warm()
+            d.tell(.On)
+            if fresh && d.overlay.can_hear { flags.open.store(1, .Release) } else { d.overlay.start_typing() }
+        }
+        .Close => d.overlay.stop_typing()
+        .Stop => { d.overlay.stop_typing(); d.tell(.Quiet); d.tell(.Off) }
+        .Quit => { d.tell(.Off); return true }
+        .No => d.tell(.No)
+        .Send { words } => { d.overlay.stop_typing(); d.listen(words, false, true) }
+    }
+    false
+}

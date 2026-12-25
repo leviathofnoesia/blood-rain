@@ -1,0 +1,126 @@
+/// Fits pictures to the sizes that models take.
+namespace blood_rain
+
+/// A rectangle on a picture, in its pixels.
+@derive(Copy) pub struct Area { x: u64, y: u64, w: u64, h: u64 }
+
+/// The sides that a picture gets for the model on this PC, with the long one about `edge`. It sees tiles of 32 dots, so other sizes would be changed again.
+pub fn tiled(w: u64, h: u64, edge: u64) -> (u64, u64) {
+    let long = std.num.max(std.num.max(w, h), 1) * TILE
+    (std.num.max((w * edge + long / 2) / long, 1) * TILE, std.num.max((h * edge + long / 2) / long, 1) * TILE)
+}
+
+/// A copy of one part.
+pub fn Picture.cut(p: Picture, k: Area) -> Picture {
+    let out = Picture { x: p.x + k.x.to_i32(), y: p.y + k.y.to_i32(), ..Picture.blank(k.w, k.h, 0) }
+    for i in 0..k.h {
+        let from = (k.y + i) * p.w + k.x
+        let _ = std.slice.copy_from(mut out.pixels.slice_mut(i * k.w, (i + 1) * k.w), p.pixels.view_of()[from..from + k.w])
+    }
+    out
+}
+
+pub fn Picture.blank(w: u64, h: u64, colour: u32) -> Picture { Picture { x: 0, y: 0, w, h, pixels: Vec.filled(w * h, colour) } }
+
+/// The picture at another size. Every new dot is the average of the dots it covers. Windows can do this
+/// too, but it takes twenty times as long, and that is a good part of every click.
+pub fn Picture.shrunk(p: Picture, w: u64, h: u64) -> Picture needs { std.tasks.Tasks } {
+    let out = Picture { x: p.x, y: p.y, ..Picture.blank(w, h, 0xFF000000) }
+    out.paste(p, Area { x: 0, y: 0, w: p.w, h: p.h }, Area { x: 0, y: 0, w, h })
+    out
+}
+
+/// Puts `part` of another picture on the place `to`, at its size.
+fn Picture.paste(mut out: Picture, from: Picture, part: Area, to: Area) needs { std.tasks.Tasks } {
+    let (columns, rows) = (shares(part.w, to.w), shares(part.h, to.h))
+    let wide = out.w
+    let (from_dots, start, end) = (from.pixels.view_of(), to.y * wide, (to.y + to.h) * wide)
+    // Small parts are done before other threads would have started.
+    if part.w * part.h < SMALL { fill(from_dots, from.w, part, columns, rows, 0, mut out.pixels.slice_mut(start, end), to, wide); return }
+    let band = (to.h + BANDS - 1) / BANDS
+    std.tasks.par_for_chunks_mut(mut out.pixels.slice_mut(start, end), band * wide) { i, dots => fill(from_dots, from.w, part, columns, rows, i * band, mut dots, to, wide) }
+}
+
+/// Parts that are worked on at the same time.
+priv const BANDS: u64 = 8
+priv const SMALL: u64 = 60000
+
+/// The old dots that a new one covers: the first of them, and how much each one counts. All shares of a new dot make 256.
+priv struct Shares { first: Vec<u32>, each: u64, share: Vec<u32> }
+
+priv fn shares(old: u64, new: u64) -> Shares {
+    let each = old / new + 2
+    let s = Shares { first: Vec.with_capacity(new), each, share: Vec.filled(new * each, 0) }
+    for i in 0..new {
+        let first = std.num.min(i * old / new, std.num.max(old, each) - each)
+        s.first.push(first.to_u32())
+        let done: u64 = 0
+        for k in 0..std.num.min(each, old) {
+            // How far the old dots up to this one reach into the new one.
+            let reach = std.num.min(std.num.max((first + k + 1) * new, i * old) - i * old, old) * 256 / old
+            s.share[i * each + k] = (reach - done).to_u32()
+            done = reach
+        }
+    }
+    s
+}
+
+/// Makes the new rows from `top` on. Red and blue share one number and are summed at once, and green goes beside them.
+@overflow(wrap)
+priv fn fill(dots: [u32], across_from: u64, part: Area, columns: Shares, rows: Shares, top: u64, mut out: [u32], to: Area, across: u64) {
+    let wide = part.w
+    let both: Vec<u32> = Vec.filled(wide, 0)
+    let green: Vec<u32> = Vec.filled(wide, 0)
+    let mask = std.simd.u32x8.splat(0xFF00FF)
+    let low = std.simd.u32x8.splat(0xFF)
+    for r in 0..out.len / across {
+        for x in 0..wide { both[x] = 0x800080; green[x] = 128 }
+        for k in 0..rows.each {
+            let share = rows.share[(top + r) * rows.each + k]
+            if share == 0 { continue }
+            let from = (part.y + rows.first[top + r].to_u64() + k) * across_from + part.x
+            let line = dots[from..from + wide]
+            let times = std.simd.u32x8.splat(share)
+            let x: u64 = 0
+            while x + 8 <= wide {
+                let d = std.simd.u32x8.load_slice(line, x)
+                std.simd.u32x8.store_slice(std.simd.u32x8.load_slice(both, x) + (d & mask) * times, mut both, x)
+                std.simd.u32x8.store_slice(std.simd.u32x8.load_slice(green, x) + (d >> 8 & low) * times, mut green, x)
+                x += 8
+            }
+            while x < wide { both[x] += (line[x] & 0xFF00FF) * share; green[x] += (line[x] >> 8 & 0xFF) * share; x += 1 }
+        }
+        let (all_both, all_green) = (both.view_of(), green.view_of())
+        for x in 0..to.w {
+            let first = columns.first[x].to_u64()
+            let (a, b) = (0x800080u32, 128u32)
+            for k in 0..columns.each {
+                let share = columns.share[x * columns.each + k]
+                a += (all_both[first + k] >> 8 & 0xFF00FF) * share
+                b += (all_green[first + k] >> 8) * share
+            }
+            out[r * across + to.x + x] = 0xFF000000 | (a >> 8 & 0xFF00FF) | (b & 0xFF00)
+        }
+    }
+}
+
+/// Services refuse pictures with a side shorter than this.
+const SHORTEST: u64 = 288
+
+/// The same picture, with every dot repeated if it is tiny, and black below and to the right if it is still too small.
+pub fn Picture.big_enough(p: Picture) -> Picture {
+    if p.w >= SHORTEST && p.h >= SHORTEST { return p.clone() }
+    let k = std.num.max(SHORTEST / std.num.max(p.w, p.h), 1)
+    let (w, h) = (std.num.max(p.w * k, SHORTEST), std.num.max(p.h * k, SHORTEST))
+    let out = Picture { x: p.x, y: p.y, w, h, pixels: Vec.filled(w * h, 0xFF000000) }
+    for y in 0..p.h * k { for x in 0..p.w * k { out.pixels[y * w + x] = p.pixels[y / k * p.w + x / k] } }
+    out
+}
+
+/// The part of a picture with its middle at `at`, moved where it would stick out.
+fn Picture.around(p: Picture, at: Spot, w: u64, h: u64) -> Area {
+    let (wide, high) = (std.num.clamp(w, 1, p.w), std.num.clamp(h, 1, p.h))
+    let x = std.num.min(std.num.max((at.x - p.x).to_i64() - (wide / 2).to_i64(), 0).to_u64(), p.w - wide)
+    let y = std.num.min(std.num.max((at.y - p.y).to_i64() - (high / 2).to_i64(), 0).to_u64(), p.h - high)
+    Area { x, y, w: wide, h: high }
+}

@@ -1,0 +1,5 @@
+Package {
+    name: "blood_rain_film"
+    version: "0.1.0"
+    deps: [Dep { name: "svg", source: .Blood }, Dep { name: "timeline", source: .Blood }, Dep { name: "motion", source: .Blood }]
+}

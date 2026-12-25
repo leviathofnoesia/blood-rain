@@ -1,0 +1,278 @@
+/// Turns tool calls into actions. The API hands over a tool name and its decoded JSON arguments,
+/// so the model writes no action syntax and text it writes is never read as an action.
+namespace blood_rain
+
+/// How the picture the brain saw maps to the screen. `x` and `y` are its top left corner.
+@derive(Copy)
+pub struct View { x: i32, y: i32, w: u64, h: u64, photo_w: u64, photo_h: u64 }
+
+pub fn View.to_screen(v: View, x: i64, y: i64) -> Target {
+    if v.photo_w == 0 || v.photo_h == 0 { return .Point { x: v.x, y: v.y } }
+    let sx = v.x.to_i64() + x * v.w.to_i64() / v.photo_w.to_i64()
+    let sy = v.y.to_i64() + y * v.h.to_i64() / v.photo_h.to_i64()
+    .Point { x: sx.to_i32(), y: sy.to_i32() }
+}
+
+pub fn View.to_photo(v: View, x: i32, y: i32) -> (i64, i64) {
+    if v.w == 0 || v.h == 0 { return (0, 0) }
+    ((x.to_i64() - v.x.to_i64()) * v.photo_w.to_i64() / v.w.to_i64(), (y.to_i64() - v.y.to_i64()) * v.photo_h.to_i64() / v.h.to_i64())
+}
+
+pub enum Written {
+    Do { op: Op, at: Target, careful: bool }
+    Rest
+    /// Not understood. Nothing after it may run, because it might have depended on it.
+    Bad { why: str }
+}
+
+priv const ORDER_HELP: str = "With when looks_like, like must be on the middle of the thing in the newest picture. With any other when, do click and do type need a target."
+
+/// Reads one tool call. The name picks the tool and `args` are its JSON arguments. `seen` is the picture
+/// the brain was looking at, so that an order can take the look of a thing from it.
+pub fn read_tool(name: str, args: str, view: View, seen: Picture) -> Written {
+    let .Some(v) = parsed(args) else { return .Bad { why: "Its arguments are not JSON." } }
+    if name == "rest" { return .Rest }
+    let careful = if v.get_view("careful") is .Some(c) { c.as_bool() ?? true } else { false }
+    let .Some((op, at)) = read_op(name, v, view, seen) else { return .Bad { why: if name == "order" { ORDER_HELP } else { "Its arguments do not fit the tool." } } }
+    .Do { op: move op, at: move at, careful }
+}
+
+priv fn read_op(name: str, v: std.json.Value, view: View, seen: Picture) -> Option<(Op, Target)> {
+    let whole: Target = .Named { name: "" }
+    if name == "click" {
+        let at = place(v, "target", view)?
+        let button = word(v, "button") ?? "left"
+        return .Some((if button == "double" { .DoubleClick } else if button == "right" { .RightClick } else { .Click }, move at))
+    }
+    if name == "drag" { return .Some((.Drag { to: place(v, "to", view)? }, place(v, "from", view)?)) }
+    if name == "type" { return .Some((.Type { text: word(v, "text")?, replace: if v.get_view("replace") is .Some(r) { r.as_bool() ?? false } else { false } }, place(v, "target", view)?)) }
+    if name == "key" {
+        let chord = word(v, "chord")?
+        return .Some((.Key { chord: std.text.lower(chord) }, place(v, "target", view) ?? whole))
+    }
+    if name == "scroll" {
+        // One notch of a mouse wheel is 120.
+        let k = v.get_view("notches")?.as_i64()?
+        if k < -50 || k > 50 { return .None }
+        return .Some((.Scroll { dy: (k * 120).to_i32() }, place(v, "target", view) ?? whole))
+    }
+    if name == "switch_window" { return .Some((.Switch { note: word(v, "remember") ?? "" }, .Named { name: word(v, "window")? })) }
+    if name == "say" {
+        return .Some((.Say { text: word(v, "text")? }, move whole))
+    }
+    // Models miscount, so the computer counts what looks the same.
+    if name == "count" {
+        let .Some(.Point { x, y }) = place(v, "like", view) else { return .None }
+        let n = Look.at(seen, Spot { x, y })?.count(seen)
+        let text = word(v, "text")?
+        return .Some((.Say { text: if text.contains("{count}") { text.replace("{count}", "$n") } else { "$n" } }, move whole))
+    }
+    if name == "show" { return .Some((.Part { part: read_part(v)? }, move whole)) }
+    if name == "erase" { return .Some((.Erase { id: word(v, "id") ?? "" }, move whole)) }
+    if name == "end_order" { return .Some((.EndOrder { name: word(v, "name") ?? "" }, move whole)) }
+    if name == "draw" {
+        let mark = read_mark(v, view)?
+        // A drawing stands still, so a time that is drawn becomes a clock that runs.
+        if mark.text.contains("{time}") {
+            let at: Target = if mark.points.is_empty() { place(v, "target", view) ?? whole } else { .Point { x: mark.points[0].x, y: mark.points[0].y } }
+            let task: Task = .Label { text: mark.text.clone(), colour: mark.colour, size: mark.size }
+            return .Some((.Order { order: Order { name: mark.id.clone(), when: .Every { ms: 1000 }, task: move task, times: 0 } }, move at))
+        }
+        return .Some((.Draw { mark: move mark }, place(v, "target", view) ?? whole))
+    }
+    if name == "order" {
+        let order = read_order(v, view, seen)?
+        let at = place(v, "target", view)
+        // A thing that was found is its own target. Every other click needs one.
+        if at.is_none() && order.task is .Click { .. } | .Write { .. } && !(order.when is .Sight { .. }) { return .None }
+        return .Some((.Order { order: if at is .Some(p) { followed(move order, p, seen) } else { move order } }, at ?? whole))
+    }
+    .None
+}
+
+priv const FAST_MS: u64 = 250
+
+/// A model may ask for fast clicks at a bare point, and miss everything once the thing moves. If just one
+/// thing on the screen looks like what is there, the order follows it.
+/// If it waits to see one thing and names a control to use then, the thing is a sign and not the target.
+priv fn followed(move o: Order, at: Target, seen: Picture) -> Order {
+    if o.when is .Sight { thing } { if thing is .Meant { words } { if at is .Named { .. } {
+        let state = "This can be seen: ${words[0]}"
+        let Order { name, task, times, .. } = move o
+        return Order { name: move name, when: .Turns { state: move state }, task: move task, times }
+    } } }
+    let .Every { ms } = o.when else { return o }
+    let .Point { x, y } = at else { return o }
+    if ms >= FAST_MS || !(o.task is .Click { .. }) { return o }
+    let .Some(look) = Look.at(seen, Spot { x, y }) else { return o }
+    if look.count(seen) != 1 { return o }
+    let Order { name, task, times, .. } = move o
+    Order { name: move name, when: .Sight { thing: .Like { look } }, task: move task, times }
+}
+
+priv fn words_of(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    if v.get_view(key) is .Some(list) { for i in 0..list.len() { if list.at_view(i) is .Some(x) { if x.as_str() is .Some(s) { if !s.is_empty() { out.push(s) } } } } }
+    out
+}
+
+/// Some models copy the box of a list from the story into the text.
+priv fn unboxed(text: str) -> str { "${std.text.trim(text.replace("☑", "").replace("☐", ""))}" }
+
+priv fn read_part(v: std.json.Value) -> Option<Part> {
+    let (id, what, title) = (word(v, "id")?, word(v, "kind")?, word(v, "title")?)
+    let items = words_of(v, "items")
+    if what == "timer" {
+        let n = whole_number(v, "seconds")?
+        return if n < 1 { .None } else { .Some(Part { id, title, kind: .Timer { seconds: n.to_u64() } }) }
+    }
+    if items.is_empty() { return .None }
+    if what == "choices" { return .Some(Part { id, title, kind: .Choices { items: move items } }) }
+    if what != "list" { return .None }
+    let ticked: Vec<str> = Vec.new()
+    for text in words_of(v, "done") { ticked.push(unboxed(text)) }
+    let list: Vec<Item> = Vec.new()
+    for text in items { list.push(Item { done: ticked.contains(unboxed(text)) || text.contains("☑"), text: unboxed(text) }) }
+    .Some(Part { id, title, kind: .List { items: move list } })
+}
+
+priv fn read_mark(v: std.json.Value, view: View) -> Option<Mark> {
+    let shape = word(v, "shape")?
+    let points: Vec<Spot> = Vec.new()
+    if v.get_view("points") is .Some(list) {
+        for i in 0..list.len() { if list.at_view(i) is .Some(p) { if point(p, view) is .Some(.Point { x, y }) { points.push(Spot { x, y }) } } }
+    }
+    if place(v, "target", view) is .Some(.Point { x, y }) { if points.is_empty() { points.push(Spot { x, y }) } }
+    let aimed = place(v, "target", view).is_some()
+    let needs: u64 = if shape == "line" || shape == "arrow" || shape == "box" { 2 } else if aimed { 0 } else { 1 }
+    if points.len() < needs { return .None }
+    let text = word(v, "text") ?? ""
+    let writes = shape == "text"
+    if writes && text.is_empty() { return .None }
+    let size = whole_number(v, "size") ?? (if writes { 20 } else { 4 })
+    let real_size = if writes { text_size(view, size) } else { std.num.max(2, std.num.min(on_screen(view, size), 60)).to_i32() }
+    .Some(Mark { id: word(v, "id")?, shape: move shape, points: move points, text: move text, colour: colour(word(v, "colour") ?? "") ?? (if writes { 0xFFFFFF } else { 0xFF3B30 }), size: real_size })
+}
+
+/// Sizes are in pixels of the picture too.
+priv fn on_screen(view: View, size: i64) -> i64 { if view.photo_w == 0 { size } else { size * view.w.to_i64() / view.photo_w.to_i64() } }
+priv fn text_size(view: View, size: i64) -> i32 { std.num.max(10i64, std.num.min(on_screen(view, size), 300i64)).to_i32() }
+
+/// `The light is green` out of `The light changes from red to green`. A picture shows a state, never a change, and
+/// a small model says no to a change that it cannot see.
+fn as_state(text: str) -> str {
+    for verb in [" turns ", " turned ", " changes ", " changed ", " becomes ", " became ", " goes ", " switches "] {
+        let at = text.find(verb) catch { std.NotFound => continue }
+        let rest = text[at + verb.len()..text.len()]
+        if rest.starts_with("from ") { let to = rest.find(" to ") catch { std.NotFound => continue }; rest = rest[to + 4..rest.len()] }
+        if rest.starts_with("to ") { rest = rest[3..rest.len()] }
+        if rest.starts_with("into ") { rest = rest[5..rest.len()] }
+        return without_old_colour("${text[0..at]} is $rest")
+    }
+    without_old_colour(text.clone())
+}
+
+priv const COLOURS: [str; 12] = ["red", "green", "blue", "yellow", "orange", "purple", "pink", "white", "black", "grey", "gray", "brown"]
+
+/// `The circle is green` out of `The red circle is green`. Some thinkers name a thing by its look of now, which is
+/// just what will be gone. Then the statement is never true.
+priv fn without_old_colour(move text: str) -> str {
+    let at = text.find(" is ") catch { std.NotFound => return text }
+    let state = text[at + 4..text.len()]
+    let changes = false
+    for c in COLOURS { if state.starts_with(c) { changes = true } }
+    if !changes { return text }
+    for c in COLOURS {
+        for the in ["The ", "the "] { if text.starts_with("$the$c ") && !state.starts_with(c) { return "The ${text[the.len() + c.len() + 1..text.len()]}" } }
+    }
+    text
+}
+
+priv fn read_order(v: std.json.Value, view: View, seen: Picture) -> Option<Order> {
+    let (when, task) = (word(v, "when")?, word(v, "do")?)
+    let write = word(v, "write") ?? ""
+    let trigger: When = if when == "looks_like" {
+        let .Some(.Point { x, y }) = place(v, "like", view) else { return .None }
+        .Sight { thing: .Like { look: Look.at(seen, Spot { x, y })? } }
+    } else if when == "sees" {
+        let words: Vec<str> = []
+        let given = v.get_view("what")?
+        if given is .List { items } { for i in 0..items.len() { if items[i].as_str() is .Some(s) { if !s.is_empty() { words.push(s.clone()) } } } } else if given.as_str() is .Some(s) { if !s.is_empty() { words.push(s.clone()) } }
+        if words.is_empty() { return .None }
+        .Sight { thing: .Meant { words: move words } }
+    } else if when == "every" {
+        let ms = whole_number(v, "ms")?
+        .Every { ms: std.num.max(ms, 20).to_u64() }
+    } else if when == "text" {
+        let text = word(v, "text")?
+        if text.is_empty() { return .None }
+        .Text { text: move text }
+    } else if when == "becomes_true" {
+        let state = word(v, "state")?
+        if state.is_empty() { return .None }
+        .Turns { state: as_state(state) }
+    } else if when == "change" { .Change } else { return .None }
+    let does: Task = if task == "click" { .Click { button: "left" } } else if task == "double_click" { .Click { button: "double" } } else if task == "right_click" { .Click { button: "right" } }
+        else if task == "keys" {
+            let chords: Vec<str> = Vec.new()
+            if v.get_view("keys") is .Some(list) { for i in 0..list.len() { if list.at_view(i) is .Some(k) { if k.as_str() is .Some(s) { chords.push(std.text.lower(s)) } } } }
+            for k in chords { if key_codes(k).is_none() { return .None } }
+            if chords.is_empty() { return .None }
+            .Keys { chords: move chords }
+        }
+        else if task == "type" { .Write { text: move write } } else if task == "say" { .Say { text: move write } } else if task == "label" { .Label { text: move write, colour: colour(word(v, "colour") ?? "") ?? 0xFFFFFF, size: text_size(view, whole_number(v, "size") ?? 20) } } else if task == "think" { .Think { about: move write } } else { return .None }
+    let times = whole_number(v, "times") ?? 0
+    .Some(Order { name: word(v, "name")?, when: move trigger, task: move does, times: std.num.max(times, 0).to_u64() })
+}
+
+/// "#RRGGBB".
+priv fn colour(text: str) -> Option<u32> {
+    if text.len() != 7 || !text.starts_with("#") { return .None }
+    let out: u32 = 0
+    for i in 1..7u64 {
+        let b = text.byte(i).to_u32()
+        let d = if b >= 48 && b <= 57 { b - 48 } else if b >= 97 && b <= 102 { b - 87 } else if b >= 65 && b <= 70 { b - 55 } else { return .None }
+        out = out * 16 + d
+    }
+    .Some(out)
+}
+
+priv fn whole_number(v: std.json.Value, key: str) -> Option<i64> { if v.get_view(key) is .Some(x) { if x.as_f64() is .Some(f) { if f > -1000000.0 && f < 100000000.0 { return .Some(f.to_i64()) } } }; .None }
+
+priv fn parsed(args: str) -> Option<std.json.Value> {
+    let t = std.text.trim(args)
+    if t.is_empty() { t = "{}" }
+    let v = std.json.Value.parse(t) catch { std.json.Bad { .. } => return .None }
+    .Some(v)
+}
+
+priv fn word(v: std.json.Value, key: str) -> Option<str> { if v.get_view(key) is .Some(x) { x.as_str() } else { .None } }
+
+/// `To` out of `box "To"`. Some models copy the whole row of the list, with the kind and the quotes.
+priv fn bare(name: str) -> Option<str> {
+    let start = name.find(" \"") catch { std.NotFound => return .None }
+    if !name.ends_with("\"") || start + 3 > name.len() { return .None }
+    for i in 0..start { let b = name.byte(i); if b != 32 && (b < 97 || b > 122) { return .None } }
+    if start > 9 { return .None }
+    .Some("${name[start + 2..name.len() - 1]}")
+}
+
+/// A name, or `[x, y]` on the picture.
+priv fn place(v: std.json.Value, key: str, view: View) -> Option<Target> {
+    let x = v.get_view(key)?
+    if x.as_str() is .Some(name) {
+        if name.is_empty() { return .None }
+        // Some models put the quotes around a point too.
+        if name.starts_with("[") { if parsed(name) is .Some(p) { if point(p, view) is .Some(at) { return .Some(move at) } } }
+        return .Some(.Named { name: bare(name) ?? name })
+    }
+    point(x, view)
+}
+
+priv fn point(x: std.json.Value, view: View) -> Option<Target> {
+    if x.len() != 2 { return .None }
+    let px = x.at_view(0)?.as_f64()?
+    let py = x.at_view(1)?.as_f64()?
+    if !(px >= 0.0 && py >= 0.0 && px < view.photo_w.to_f64() && py < view.photo_h.to_f64()) { return .None }
+    .Some(view.to_screen(px.to_i64(), py.to_i64()))
+}

@@ -1,0 +1,64 @@
+/// The small window that hands.blood tests against, and ways to look inside it.
+namespace blood_rain.hands
+
+@repr(C) @derive(Copy) struct LastInput { size: u32, time: u32 }
+
+priv shareable extern service Pad {
+    fn create(ex: u32, @ptr class: [u16], @ptr title: [u16], style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, inst: u64, arg: u64) -> u64 = "CreateWindowExW";
+    fn destroy(h: u64) -> i32 = "DestroyWindow";
+    fn rect(h: u64, mut r: blood_rain.win.Rect) -> i32 = "GetWindowRect";
+    fn send(h: u64, m: u32, w: u64, l: u64) -> i64 = "SendMessageW";
+    fn read(h: u64, m: u32, w: u64, @ptr mut l: [u16]) -> i64 = "SendMessageW";
+    fn set_text(h: u64, m: u32, w: u64, @ptr l: [u16]) -> i64 = "SendMessageW";
+    fn front(h: u64) -> i32 = "SetForegroundWindow";
+    fn show(h: u64, how: i32) -> i32 = "ShowWindow";
+    fn last_input(mut l: LastInput) -> i32 = "GetLastInputInfo";
+    fn find(@ptr class: [u16], title: u64) -> u64 = "FindWindowW";
+    fn qpc(mut n: i64) -> i32 = "QueryPerformanceCounter";
+    fn qpf(mut n: i64) -> i32 = "QueryPerformanceFrequency";
+}
+
+struct Window { root: u64, note: u64, option: u64, delete: u64, hidden: u64, other: u64 }
+
+/// UTF-16, the way Windows stores text.
+fn units(s: str) -> Vec<u16> {
+    let out: Vec<u16> = Vec.new()
+    for c in s.chars() {
+        let ch: u32 = c
+        if ch >= 0x10000 {
+            out.push((0xD800 + ((ch - 0x10000) >> 10)).to_u16())
+            out.push((0xDC00 + ((ch - 0x10000) & 0x3FF)).to_u16())
+        } else { out.push(ch.to_u16()) }
+    }
+    out
+}
+
+fn wide(s: str) -> Vec<u16> {
+    let out = units(s)
+    out.push(0)
+    out
+}
+
+fn part(root: u64, class: str, name: str, style: u32, x: i32, y: i32, w: i32, h: i32) -> u64 needs { Pad } {
+    Pad.create(0, wide(class), wide(name), style, x, y, w, h, root, 0, 0, 0)
+}
+
+fn open() -> Window needs { Pad } {
+    let root = Pad.create(0x88, wide("STATIC"), wide("Blood Rain test"), 0x90800100, 260, 220, 420, 230, 0, 0, 0, 0)
+    let _ = part(root, "STATIC", "Search note", 0x50000000, 10, 4, 200, 18)
+    let note = part(root, "EDIT", "", 0x50800044, 10, 24, 390, 106)
+    let option = part(root, "BUTTON", "Option", 0x50000003, 10, 140, 120, 30)
+    let delete = part(root, "BUTTON", "Delete...", 0x50000003, 150, 140, 120, 30)
+    let _ = part(root, "BUTTON", "Twice", 0x50000003, 10, 180, 80, 30)
+    let _ = part(root, "BUTTON", "Twice", 0x50000003, 100, 180, 80, 30)
+    let _ = part(root, "BUTTON", "Disabled", 0x58000003, 190, 180, 80, 30)
+    let hidden = part(root, "BUTTON", "Hidden", 0x40000003, 280, 180, 80, 30)
+    let other = Pad.create(0x88, wide("STATIC"), wide("Other"), 0x90800100, 700, 220, 120, 80, 0, 0, 0, 0)
+    Window { root, note, option, delete, hidden, other }
+}
+
+fn middle(h: u64) -> blood_rain.Spot needs { Pad } {
+    let r = blood_rain.win.Rect { left: 0, top: 0, right: 0, bottom: 0 }
+    let _ = Pad.rect(h, mut r)
+    blood_rain.Spot { x: r.left + (r.right - r.left) / 2, y: r.top + (r.bottom - r.top) / 2 }
+}

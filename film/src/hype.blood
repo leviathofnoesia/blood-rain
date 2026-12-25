@@ -1,0 +1,171 @@
+/// The second film: a fast edit, one shot or more on each beat. A hundred years of blood on film, and then Blood Rain.
+namespace blood_rain_film
+
+/// 150 beats a minute, so a beat is 24 frames.
+pub const TICK: f32 = 0.4
+
+/// How a shot is coloured: as it is, or old film in the two colours of blood.
+@derive(Copy, Eq) pub enum Dye { Own, Old }
+
+/// `beats` of a source from second `from`. A shot with `hard` hits: the picture jumps and its colours split.
+pub struct Cut { file: str, from: f32, beats: f32, dye: Dye, hard: f32 }
+
+/// A line of text from beat `from` to beat `to`.
+pub struct Line { from: f32, to: f32, text: str, size: f32, x: f32, y: f32, red: bool }
+
+/// The parts of the edit, in beats.
+pub const PULSE: f32 = 16.0
+pub const CLIMB: f32 = 52.0
+pub const DROP: f32 = 56.0
+pub const HUSH: f32 = 84.0
+pub const GAME_ON: f32 = 96.0
+pub const LAST: f32 = 132.0
+pub const OVER: f32 = 144.0
+
+priv fn old(file: str, from: f32, beats: f32) -> Cut { Cut { file: file.clone(), from, beats, dye: .Old, hard: 0.35 } }
+priv fn own(file: str, from: f32, beats: f32) -> Cut { Cut { file: file.clone(), from, beats, dye: .Own, hard: 1.0 } }
+
+pub fn cuts() -> Vec<Cut> {
+    let v: Vec<Cut> = [
+        old("nosf", 1584.2, 4.0), old("nosf", 1590.0, 4.0), old("nosf", 5298.0, 4.0), old("nosf", 5304.6, 4.0),
+        // From here on the drum plays.
+        old("andalou", 86.4, 2.0), old("andalou", 94.0, 2.0), old("andalou", 98.6, 2.0),
+        old("vampyr", 2234.0, 2.0), old("vampyr", 3456.4, 2.0), old("vampyr", 4258.5, 2.0),
+        old("revive", 146.0, 2.0), old("revive", 455.0, 1.0), old("revive", 152.0, 1.0), old("revive", 911.0, 1.0), old("revive", 827.0, 1.0),
+        old("tokyo", 5.0, 2.0), old("tokyo", 58.0, 1.0), old("tokyo", 158.0, 1.0),
+        old("corridors", 3.7, 1.0), old("corridors", 47.0, 1.0), old("corridors", 83.0, 1.0), old("corridors", 85.6, 1.0), old("corridors", 12.4, 2.0),
+        old("phase", 1397.0, 1.0), old("phase", 155.0, 1.0), old("phase", 1262.0, 1.0), old("phase", 1505.0, 1.0),
+    ]
+    // The climb: all of them at once, twice on each beat, and then four times.
+    for (file, from) in [("nosf", 1585.6f32), ("phase", 101.0), ("andalou", 95.0), ("revive", 156.0), ("vampyr", 3453.4), ("corridors", 58.6), ("phase", 452.0), ("revive", 146.0)] { v.push(old(file, from, 0.5)) }
+    for (file, from) in [("nosf", 5299.5f32), ("revive", 168.0), ("vampyr", 2234.3), ("phase", 1424.0), ("andalou", 96.0), ("revive", 465.0), ("corridors", 60.0), ("phase", 236.0), ("vampyr", 4259.2), ("revive", 147.0), ("nosf", 5306.0), ("phase", 1478.0), ("corridors", 83.4), ("revive", 948.0), ("andalou", 99.4), ("revive", 158.0)] { v.push(old(file, from, 0.25)) }
+    for c in [
+        own("dmw_op", 0.9, 1.0), own("dmw_a", 57.3, 2.0), own("dmw_c", 9.9, 1.0), own("dmw_c", 71.9, 1.0), own("dmw_a", 70.6, 1.0),
+        own("dmw_op", 47.1, 1.0), own("dmw_a", 81.2, 1.0), own("dmw_b", 31.9, 1.0), own("dmw_b", 32.9, 1.0), own("dmw_a", 74.0, 1.0),
+        own("dmw_op", 11.4, 1.0), own("dmw_c", 56.9, 1.0), own("dmw_b", 39.9, 1.0), own("dmw_op", 32.5, 1.0),
+        own("dmw_b", 43.9, 1.0), own("dmw_c", 13.9, 1.0), own("dmw_op", 51.3, 0.5), own("dmw_op", 53.1, 0.5), own("dmw_c", 77.5, 1.0), own("dmw_c", 78.5, 1.0), own("dmw_c", 79.3, 1.0),
+        own("dmw_b", 30.9, 1.0), own("dmw_c", 70.9, 1.0), own("dmw_c", 83.3, 1.0), own("dmw_c", 84.9, 1.0), own("dmw_a", 84.9, 1.0), own("dmw_op", 21.3, 1.0), own("dmw_b", 57.5, 0.5), own("dmw_op", 20.3, 0.5),
+    ] { v.push(c.clone()) }
+    // The hush, at its real speed: the clock of the grid test runs out, and the drop wakes.
+    v.push(Cut { file: "arena", from: 7.75, beats: 12.0, dye: .Own, hard: 0.0 })
+    for c in [
+        own("arena", 12.55, 4.0), own("dmw_a", 70.0, 0.5), own("phase", 1397.0, 0.5), own("arena", 14.6, 3.0),
+        own("arena", 17.3, 3.0), own("dmw_c", 79.5, 0.5), own("nosf", 5304.6, 0.5), own("arena", 19.2, 4.0),
+        own("arena", 22.3, 3.0), own("dmw_b", 33.3, 0.5), own("revive", 152.0, 0.5), own("arena", 24.0, 4.0),
+        own("arena", 27.0, 3.0), own("dmw_a", 57.8, 0.5), own("andalou", 95.0, 0.5), own("arena", 31.2, 4.0),
+        own("arena", 36.0, 3.0), own("dmw_c", 72.1, 0.5), own("dmw_c", 85.3, 0.5),
+    ] { v.push(Cut { dye: if is_film(c.file) { .Old } else { .Own }, ..c.clone() }) }
+    v
+}
+
+priv fn is_film(file: str) -> bool { file != "arena" && !file.starts_with("dmw") }
+
+pub fn lines() -> Vec<Line> {
+    let v: Vec<Line> = []
+    for (from, to, year, name) in [
+        (0.0f32, 16.0f32, "1922", "Nosferatu"), (16.0, 22.0, "1929", "Un Chien Andalou"), (22.0, 28.0, "1932", "Vampyr"), (28.0, 34.0, "1940", "Experiments in the Revival of Organisms"),
+        (34.0, 38.0, "1950", "Blood Bank Story, Tokyo"), (38.0, 44.0, "1958", "Corridors of Blood"), (44.0, 48.0, "1960", "Phase Microscopy of Living Blood Cells"), (DROP, HUSH, "2011", "Deadman Wonderland"),
+    ] {
+        // The year hits, then it leaves the picture alone. The name of the film stays.
+        v.push(Line { from, to: std.f32.min(to, from + 3.0), text: year.clone(), size: 300.0, x: 70.0, y: 960.0, red: true })
+        v.push(Line { from, to, text: name.clone(), size: 40.0, x: 86.0, y: 1030.0, red: false })
+    }
+    for (from, to, text, size) in [
+        (0.0f32, 4.0f32, "Blood Rain", 300.0f32), (8.0, 12.0, "It sees.", 260.0), (16.0, 20.0, "It clicks.", 260.0), (24.0, 28.0, "33 ms a look.", 230.0), (32.0, 36.0, "All in Blood.", 230.0),
+    ] { v.push(Line { from: GAME_ON + from, to: GAME_ON + to, text: text.clone(), size, x: 70.0, y: 900.0, red: false }) }
+    v
+}
+
+pub fn hype_seconds() -> f32 { OVER * TICK }
+
+/// The cut at second `now`, its number, and the second when it began.
+pub fn cut_at(all: Vec<Cut>, now: f32) -> Option<(u64, f32)> {
+    let begin: f32 = 0.0
+    for i in 0..all.len() {
+        let long = all[i].beats * TICK
+        if now < begin + long - 0.0005 { return .Some((i, begin)) }
+        begin += long
+    }
+    .None
+}
+
+/// Black, blood and cream for dark, middle and light.
+priv fn dyed(c: Color) -> Color {
+    let v = ramp(0.04, 0.92, 0.30 * c.r + 0.59 * c.g + 0.11 * c.b)
+    if v < 0.62 { let k = v / 0.62; Color { r: 0.02 + 0.84 * k, g: 0.008 + 0.045 * k, b: 0.012 + 0.09 * k } } else { let k = (v - 0.62) / 0.38; Color { r: 0.86 + 0.12 * k, g: 0.053 + 0.84 * k, b: 0.102 + 0.74 * k } }
+}
+
+/// One frame of the edit. `raw` is the picture of its cut.
+pub fn hype_frame(f: Fonts, n: u64, raw: Vec<u8>) -> Layer {
+    let l = Layer.new()
+    let now = n.to_f32() / FPS.to_f32()
+    let beat = now / TICK
+    let all = cuts()
+    if beat >= LAST { return hype_end(f, move l, now - LAST * TICK, n) }
+    if cut_at(all, now) is .Some((i, begin)) {
+        let c = all[i].clone()
+        let t = now - begin
+        let long = c.beats * TICK
+        let drum = beat >= PULSE && (beat < HUSH || beat >= GAME_ON)
+        let kick = if drum { std.f32.exp(-9.0 * beat.fract() * TICK) } else { 0.0 }
+        let hit = std.f32.exp(-11.0 * t) * c.hard
+        // The game and its score must stay easy to see, so there the camera only breathes. Before the drop wakes, it is close to the grid.
+        let is_game = c.file == "arena"
+        let calm: f32 = if is_game { 0.12 } else { 1.0 }
+        let wake = arena_take().wake
+        let near: f32 = if is_game { 1.0 + 0.6 * (1.0 - ramp(wake, wake + 1.9, c.from + t)) } else { 1.05 }
+        let zoom = near + calm * (0.05 * t / long + 0.09 * hit + 0.018 * kick)
+        let shake = calm * (hit * 20.0 + kick * 3.0)
+        let (sx, sy) = ((rand(n * 3 + 1) - 0.5) * shake, (rand(n * 3 + 2) - 0.5) * shake)
+        let split = calm * (hit * 16.0 + if beat >= DROP { kick * 3.0 } else { 0.0 })
+        if raw.len() == SHOT_W * SHOT_H * 4 {
+            let k = SHOT_H.to_f32() / H.to_f32() / zoom
+            let kx = SHOT_W.to_f32() / W.to_f32() / zoom
+            for y in 0..H {
+                let v = SHOT_H.to_f32() / 2.0 + (y.to_f32() + 0.5 - 540.0) * k + sy
+                for x in 0..W {
+                    let u = SHOT_W.to_f32() / 2.0 + (x.to_f32() + 0.5 - 960.0) * kx + sx
+                    let p = taken(raw, u, v)
+                    if split > 0.7 { p = Color { r: taken(raw, u - split, v).r, g: p.g, b: taken(raw, u + split, v).b } }
+                    if c.dye == .Old { p = dyed(p) }
+                    let (dx, dy) = ((x.to_f32() - 960.0) / 1250.0, (y.to_f32() - 540.0) / 760.0)
+                    let dim = 1.0 - 0.55 * ramp(0.45, 1.25, dx * dx + dy * dy)
+                    let grain = (rand((y * W + x) * 5 + n * 17) - 0.5) * (if c.dye == .Old { 0.07 } else { 0.02 })
+                    l.dot(x, y, Color { r: p.r * dim + grain, g: p.g * dim + grain, b: p.b * dim + grain }, 1.0)
+                }
+            }
+        }
+        if beat >= DROP && beat < HUSH { rain(mut l, now * 1.6, 0.8) }
+    }
+    for s in lines() {
+        if beat < s.from || beat >= s.to { continue }
+        let t = (beat - s.from) * TICK
+        let u = come(t, 0.0)
+        let out = 1.0 - ramp((s.to - s.from) * TICK - 0.12, (s.to - s.from) * TICK, t)
+        // A soft shadow keeps the letters clear on light pictures.
+        for (dx, dy) in [(5.0f32, 6.0f32), (2.0, 2.0)] { let _ = f.bold.draw(mut l, s.text, s.x + dx, s.y + dy + (1.0 - u) * 60.0, s.size, Color { r: 0.0, g: 0.0, b: 0.0 }, 0.55 * out * clamp(u, 0.0, 1.0), .Left) }
+        let _ = f.bold.draw(mut l, s.text, s.x, s.y + (1.0 - u) * 60.0, s.size, if s.red { RED } else { INK }, out * clamp(u, 0.0, 1.0), .Left)
+    }
+    // A curtain of blood falls into the drop and into the game.
+    for (at, seed) in [(DROP * TICK, 3u64), (LAST * TICK, 8)] { if (now - at).abs() < 0.4 { curtain(mut l, 0.5 + (now - at) / 0.8, seed) } }
+    let dark_in = 1.0 - ramp(0.0, 1.2, now)
+    if dark_in > 0.0 { for y in 0..H { for x in 0..W { l.dot(x, y, Color { r: 0.0, g: 0.0, b: 0.0 }, dark_in) } } }
+    move l
+}
+
+priv fn hype_end(f: Fonts, move l: Layer, t: f32, n: u64) -> Layer {
+    dark(mut l, 1575.0, 520.0, 1.1, n)
+    rain(mut l, t + 3.0, 0.9)
+    let blobs: Vec<Blob> = []
+    let shake = std.f32.exp(-4.0 * t) * std.f32.cos(t * 17.0)
+    drop(1.14, -0.02 - 0.08 * shake, 0.92 * (1.0 - 0.16 * shake), shake * 0.8, .Blood, mut blobs)
+    splash(1.14, -0.40, t, 1.0, mut blobs)
+    let gx = -0.6 * (1.0 - ramp(2.0, 2.06, t))
+    flesh(mut l, blobs, .Some(drop_eye(1.14, -0.02 - 0.08 * shake, 0.92 * (1.0 - 0.16 * shake), gx, 0.0, ramp(0.5, 0.75, t) * lid(t, [2.9]) * (1.0 - ramp(4.1, 4.3, t)))), 1.0)
+    words(f.bold, mut l, "Blood", 120.0, 520.0, 330.0, RED, t, 0.1, .Left)
+    words(f.bold, mut l, "Rain", 120.0, 800.0, 330.0, INK, t, 0.3, .Left)
+    let out = ramp(4.35, 4.75, t)
+    if out > 0.0 { for y in 0..H { for x in 0..W { l.dot(x, y, Color { r: 0.0, g: 0.0, b: 0.0 }, out) } } }
+    curtain(mut l, 0.5 + t / 0.8, 8)
+    move l
+}

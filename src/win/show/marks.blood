@@ -1,0 +1,101 @@
+/// Draws what the thinker put on the screen. It lies above the apps, and clicks go through it.
+namespace blood_rain.win
+
+priv const EDGE: u32 = 0xE0141416
+/// Under dark text, so that every colour can be read.
+priv const PALE: u32 = 0xF0F4F4F5
+
+/// By how bright the eye sees red, green and blue.
+priv fn is_dark(colour: u32) -> bool { ((colour >> 16) & 255) * 3 + ((colour >> 8) & 255) * 6 + (colour & 255) < 900 }
+
+priv fn grow(a: Rect, r: Rect) -> Rect {
+    Rect { left: std.num.min(a.left, r.left), top: std.num.min(a.top, r.top), right: std.num.max(a.right, r.right), bottom: std.num.max(a.bottom, r.bottom) }
+}
+
+priv fn around(points: Vec<blood_rain.Spot>, by: i32) -> Rect {
+    let r = Rect { left: 2147483647, top: 2147483647, right: -2147483648, bottom: -2147483648 }
+    for p in points { r = grow(r, Rect { left: p.x - by, top: p.y - by, right: p.x + by, bottom: p.y + by }) }
+    r
+}
+
+/// All drawings share one window that is just big enough, because a window as big as the desktop is slow.
+fn Overlay.draw_marks(mut o: Overlay) needs { std.sys.Fs, Win32, Gdi, Paint, Ui } {
+    if o.drawn.is_empty() { let _ = Ui.show(o.ink, 0); return }
+    let dpi = std.num.max(Ui.dpi(o.ink), 96).to_i32()
+    let (gap, room) = (10 * dpi / 96, 6 * dpi / 96)
+    // For each drawing: the shape, and its text if it has one.
+    let boxes: Vec<(Rect, Rect)> = Vec.new()
+    let fonts: Vec<blood_rain.letters.Font> = Vec.new()
+    let all = around(Vec.new(), 0)
+    for m in o.drawn {
+        let writes = m.shape == "text"
+        let shape = around(m.points, if writes { 0 } else { m.size + 4 })
+        let f = font(if writes { m.size } else { 15 * dpi / 96 }, true)
+        let label = Rect { left: 0, top: 0, right: 0, bottom: 0 }
+        if !m.text.is_empty() {
+            let (nw, nh) = o.letters.measure(m.text, f, 900 * dpi / 96)
+            let (w, h) = (nw + gap * 2, nh + room * 2)
+            let work = work_at(shape)
+            // Text on its own starts at its point. Next to a shape it goes below, or above if there is no room.
+            let left = if writes { m.points[0].x } else { shape.left }
+            let top = if writes { m.points[0].y } else if shape.bottom + room + h <= work.bottom { shape.bottom + room } else { shape.top - room - h }
+            left = std.num.max(work.left, std.num.min(left, work.right - w))
+            top = std.num.max(work.top, std.num.min(top, work.bottom - h))
+            label = Rect { left, top, right: left + w, bottom: top + h }
+            all = grow(all, label)
+        }
+        if !writes { all = grow(all, shape) }
+        boxes.push((shape, label))
+        fonts.push(f)
+    }
+    let c = Canvas.new(all.right - all.left + 4, all.bottom - all.top + 4)
+    for i in 0..o.drawn.len() {
+        let m = o.drawn[i]
+        let (_, label) = boxes[i]
+        let ink = 0xFF000000 | m.colour
+        let width = m.size.to_f32()
+        let at: Vec<Point> = Vec.new()
+        for p in m.points { at.push(Point { x: p.x - all.left, y: p.y - all.top }) }
+        // A dark edge keeps each shape visible on red and on white.
+        if m.shape == "ring" || m.shape == "box" {
+            let r = Rect { left: std.num.min(at[0].x, at[1].x), top: std.num.min(at[0].y, at[1].y), right: std.num.max(at[0].x, at[1].x), bottom: std.num.max(at[0].y, at[1].y) }
+            let corner = if m.shape == "ring" { 16 * dpi / 96 } else { 2 }
+            c.outline(r, corner, EDGE, width + 3.0)
+            c.outline(r, corner, ink, width)
+        } else if m.shape != "text" {
+            c.stroke(at, EDGE, width + 3.0)
+            c.stroke(at, ink, width)
+            if m.shape == "arrow" { c.head(at[at.len() - 2], at[at.len() - 1], m.size, ink) }
+        }
+        if label.right > label.left {
+            let l = Rect { left: label.left - all.left, top: label.top - all.top, right: label.right - all.left, bottom: label.bottom - all.top }
+            c.fill(l, 8 * dpi / 96, if m.shape == "text" && is_dark(m.colour) { PALE } else { EDGE })
+            o.letters.write(mut c.sheet, m.text, fonts[i], l.left + gap, l.top + room, l.right - l.left - gap * 2, if m.shape == "text" { ink } else { WHITE })
+        }
+    }
+    c.show(o.ink, all.left, all.top)
+    let _ = Ui.place(o.ink, -1, 0, 0, 0, 0, 0x53)
+}
+
+/// The two short lines at the end of an arrow.
+priv fn Canvas.head(mut c: Canvas, from: Point, to: Point, size: i32, ink: u32) {
+    let (dx, dy) = ((from.x - to.x).to_i64(), (from.y - to.y).to_i64())
+    let far = std.num.max(if dx < 0 { -dx } else { dx }, if dy < 0 { -dy } else { dy })
+    if far == 0 { return }
+    let n = (size * 3 + 10).to_i64()
+    let (ux, uy) = (dx * n / far, dy * n / far)
+    let half: i64 = 2
+    let points: Vec<Point> = [
+        Point { x: to.x + (ux - uy / half).to_i32(), y: to.y + (uy + ux / half).to_i32() }
+        to
+        Point { x: to.x + (ux + uy / half).to_i32(), y: to.y + (uy - ux / half).to_i32() }
+    ]
+    c.stroke(points, ink, size.to_f32())
+}
+
+/// The names of the drawings, for the thinker.
+pub fn Overlay.list_drawn(o: Overlay, view: blood_rain.View) -> str {
+    let out = ""
+    for m in o.drawn { out.push("- ${m.in_words(.Some(view))}\n") }
+    out
+}

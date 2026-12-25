@@ -1,0 +1,118 @@
+/// Finds the shapes on a picture that could be letters. Letters are full of upright strokes, so only changes from left
+/// to right count. Lines under a text and the edges of boxes above and below it do not show up.
+namespace blood_rain.reading
+
+/// A piece of text, with `r` and `b` just outside of it.
+@derive(Copy) pub struct Strip { l: u32, t: u32, r: u32, b: u32 }
+
+fn Strip.wide(s: Strip) -> u32 { s.r - s.l }
+fn Strip.high(s: Strip) -> u32 { s.b - s.t }
+fn Strip.with(a: Strip, b: Strip) -> Strip { Strip { l: std.num.min(a.l, b.l), t: std.num.min(a.t, b.t), r: std.num.max(a.r, b.r), b: std.num.max(a.b, b.b) } }
+
+/// How bright each dot is, from 0 to 255.
+pub struct Light { w: u64, h: u64, dots: Vec<u8> }
+
+/// A change of brightness from here on is an edge.
+priv const EDGE: u8 = 26
+/// The two sides of an edge differ by at least this much.
+priv const SIDE: i32 = 18
+priv const BANDS: u64 = 16
+
+pub fn Light.of(p: blood_rain.Picture) -> Light needs { std.tasks.Tasks } {
+    let out = Light { w: p.w, h: p.h, dots: Vec.filled(p.w * p.h, 0) }
+    if p.w == 0 || p.h == 0 { return out }
+    let (from, w) = (p.pixels.view_of(), p.w)
+    let rows = (p.h + BANDS - 1) / BANDS
+    std.tasks.par_for_chunks_mut(mut out.dots, rows * w) { i, part => dim(from, i * rows * w, mut part) }
+    out
+}
+
+priv fn dim(from: [u32], start: u64, mut out: [u8]) {
+    for i in 0..out.len() { let d = from[start + i]; out[i] = (((d >> 16 & 255) * 77 + (d >> 8 & 255) * 150 + (d & 255) * 29) >> 8).to_u8() }
+}
+
+/// Edges next to each other in one row, from `l` to just before `r`. `group` is the shape they belong to.
+@derive(Copy) priv struct Run { l: u32, r: u32, group: u32 }
+
+/// Every shape made of edges that touch, with the place it covers.
+fn shapes(p: Light) -> Vec<Strip> needs { std.tasks.Tasks } {
+    let (parent, places): (Vec<u32>, Vec<Strip>) = (Vec.new(), Vec.new())
+    let bands = std.tasks.par_map_dynamic([i for i in 0..(p.h + ROWS - 1) / ROWS], 1) { i => p.band(i * ROWS) }
+    let above: Vec<Run> = Vec.new()
+    for y in 0..p.h {
+        let band = bands[y / ROWS]
+        let here: Vec<Run> = [r for r in band.runs.view_of()[band.starts[y % ROWS]..band.starts[y % ROWS + 1]]]
+        let k: u64 = 0
+        for i in 0..here.len() {
+            let r = here[i]
+            let mine = NONE
+            while k < above.len() && above[k].r < r.l { k += 1 }
+            let j = k
+            while j < above.len() && above[j].l <= r.r {
+                let other = root(mut parent, above[j].group)
+                if mine == NONE { mine = other } else if mine != other { parent[other.to_u64()] = mine; places[mine.to_u64()] = places[mine.to_u64()].with(places[other.to_u64()]) }
+                j += 1
+            }
+            let row = Strip { l: r.l, t: y.to_u32(), r: r.r, b: y.to_u32() + 1 }
+            if mine == NONE { mine = parent.len().to_u32(); parent.push(mine); places.push(row) } else { places[mine.to_u64()] = places[mine.to_u64()].with(row) }
+            here[i].group = mine
+        }
+        above = move here
+    }
+    [places[i] for i in 0..parent.len() if parent[i].to_u64() == i]
+}
+
+const NONE: u32 = 0xFFFFFFFF
+
+fn root(mut parent: Vec<u32>, of: u32) -> u32 {
+    let i = of
+    while parent[i.to_u64()] != i { parent[i.to_u64()] = parent[parent[i.to_u64()].to_u64()]; i = parent[i.to_u64()] }
+    i
+}
+
+/// True for the side of a button: from left to right the colour changes once and stays. At a letter it soon changes back.
+fn Light.is_side(p: Light, s: Strip) -> bool {
+    let reach = (s.high() * 3 / 10).to_u64()
+    if s.high() < 12 || s.l.to_u64() < reach || s.r.to_u64() + reach > p.w { return false }
+    let (up, down) = (0u32, 0u32)
+    for k in 1..4u32 {
+        let row = (s.t + s.high() * k / 4).to_u64() * p.w
+        let line = p.dots.view_of()[row + s.l.to_u64() - reach..row + s.r.to_u64() + reach]
+        let d = line[line.len() - 1].to_i32() - line[0].to_i32()
+        let way: i32 = if d >= SIDE { up += 1; 1 } else if d <= -SIDE { down += 1; -1 } else { return false }
+        for i in 1..line.len() { if (line[i].to_i32() - line[i - 1].to_i32()) * way < -6 { return false } }
+    }
+    up == 3 || down == 3
+}
+
+/// The edges of some rows. Those of row `i` begin at `starts[i]`.
+priv struct Band { runs: Vec<Run>, starts: Vec<u64> }
+priv const ROWS: u64 = 32
+
+priv fn Light.band(p: Light, from: u64) -> Band {
+    let band = Band { runs: Vec.new(), starts: [0] }
+    for y in from..std.num.min(from + ROWS, p.h) { p.runs(y, mut band.runs); band.starts.push(band.runs.len()) }
+    band
+}
+
+/// The edges of one row, from 32 dots at a time.
+priv fn Light.runs(p: Light, y: u64, mut out: Vec<Run>) {
+    if p.w < 4 { return }
+    let row = p.dots.view_of()[y * p.w..(y + 1) * p.w]
+    let least = std.simd.u8x32.splat(EDGE - 1)
+    let (start, last, x) = (NONE, 0u32, 0u64)
+    while x + 2 < p.w {
+        let (a, b) = (std.simd.u8x32.load_tail(row, x, 0), std.simd.u8x32.load_tail(row, x + 2, 0))
+        let edges = std.simd.boolx32.bitmask(std.simd.u8x32.max(a, b) - std.simd.u8x32.min(a, b) > least)
+        // Beyond the end of the row there is nothing to compare with.
+        if x + 34 > p.w { edges &= (1u32 << (p.w - x - 2).to_u32()) - 1 }
+        while edges != 0 {
+            let at = x.to_u32() + std.u32.trailing_zeros(edges) + 1
+            edges &= edges - 1
+            if start == NONE { start = at } else if at > last + 2 { out.push(Run { l: start, r: last + 1, group: 0 }); start = at }
+            last = at
+        }
+        x += 32
+    }
+    if start != NONE { out.push(Run { l: start, r: last + 1, group: 0 }) }
+}

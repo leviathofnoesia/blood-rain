@@ -1,0 +1,199 @@
+/// Sends speech to a server while the person is still talking, so the words are there before the sentence ends.
+/// Works with any service that has OpenAI-style realtime transcription over a WebSocket.
+namespace blood_rain.win
+
+/// After this the last words are not coming any more.
+priv const LATE_MS: u64 = 4000
+/// In a pause the last words come one by one. They are complete at a full stop, or when no more came for `SETTLED_MS`.
+/// After `PAUSE_MS` the person is talking again, or the sentence is over.
+priv const SETTLED_MS: u64 = 170
+priv const PAUSE_MS: u64 = 450
+
+/// What the server wrote down for one stretch of sound.
+priv struct Stretch { item: str, text: str, done: bool }
+
+/// One sentence. `sent` counts samples, `loose` those since the last stretch was closed off, `closed` the
+/// stretches. `old` are the items of earlier sentences, whose news may still come in.
+priv struct Line { id: u64, sent: u64, loose: u64, closed: u64, parts: Vec<Stretch>, old: Vec<str>, trouble: str }
+
+priv fn Line.next(mut l: Line, id: u64) {
+    for p in l.parts { l.old.push(p.item.clone()) }
+    l.parts = Vec.new()
+    l.id = id
+    l.sent = 0
+    l.loose = 0
+    l.closed = 0
+    l.trouble = ""
+}
+
+priv fn Line.text(l: Line) -> str {
+    let out = ""
+    for p in l.parts { let t = std.text.trim(p.text); if !t.is_empty() { if !out.is_empty() { out.push(" ") }; out.push(t) } }
+    if blood_rain.is_words(out) { out } else { "" }
+}
+
+/// True once every stretch is written down, or the server gave up.
+priv fn Line.is_ready(l: Line) -> bool {
+    let done: u64 = 0
+    for p in l.parts { if p.done { done += 1 } }
+    done >= l.closed || !l.trouble.is_empty()
+}
+
+/// Sends the sound that is new. A pause closes off a stretch, so its words are ready when the sentence ends.
+priv fn Line.send(mut l: Line, socket: u64, clip: blood_rain.Clip) -> bool needs { Http } {
+    let n = clip.samples.len()
+    if n > l.sent {
+        let body = "{\"type\":\"input_audio_buffer.append\",\"audio\":\""
+        let sound = faster(clip.samples.slice(l.sent, n))
+        std.enc.push_base64(mut body, sound, sound.len(), .Standard)
+        body.push("\"}")
+        if !post(socket, body) { return false }
+        l.loose += n - l.sent
+        l.sent = n
+    }
+    if !clip.still || l.loose == 0 { return true }
+    let empty = clip.last && l.closed > 0 && l.loose <= blood_rain.SILENT
+    l.loose = 0
+    if empty { return post(socket, "{\"type\":\"input_audio_buffer.clear\"}") }
+    l.closed += 1
+    post(socket, "{\"type\":\"input_audio_buffer.commit\"}")
+}
+
+/// Takes in one message of the server.
+priv fn Line.learn(mut l: Line, message: str) {
+    let v = std.json.Value.parse(message) catch { std.json.Bad { .. } => return }
+    let kind = word_in(v, "type")
+    if kind == "error" { l.trouble = if v.get_view("error") is .Some(e) { word_in(e, "message") } else { "It failed." }; return }
+    if !kind.starts_with("conversation.item.input_audio_transcription.") { return }
+    let item = word_in(v, "item_id")
+    if l.old.contains(item) { return }
+    let at = l.parts.len()
+    for i in 0..l.parts.len() { if l.parts[i].item == item { at = i } }
+    if at == l.parts.len() { l.parts.push(Stretch { item, text: "", done: false }) }
+    if kind.ends_with(".delta") { l.parts[at].text = "${l.parts[at].text}${word_in(v, "delta")}" }
+    if kind.ends_with(".completed") { l.parts[at].text = word_in(v, "transcript"); l.parts[at].done = true }
+    if kind.ends_with(".failed") { l.trouble = "It could not write that down." }
+}
+
+priv fn word_in(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" } }
+
+/// 16,000 samples a second in, 24,000 out, as bytes with the little end first.
+priv fn faster(sound: Vec<i16>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let n = sound.len()
+    for k in 0..n * 3 / 2 {
+        let i = k * 2 / 3
+        let (a, b) = (sound[i].to_i32(), sound[if i + 1 < n { i + 1 } else { i }].to_i32())
+        number(mut out, bits(a + (b - a) * (k * 2 % 3).to_i32() / 3) & 0xFFFF, 2)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn post(socket: u64, text: str) -> bool needs { Http } { let b = std.bytes.of_str(text); Http.say(socket, 2, b, b.len().to_u32()) == 0 }
+
+/// Takes clips until `clips` closes. The connection opens with the first sentence and stays open.
+pub fn write_along(m: Model, clips: std.sync.Channel<blood_rain.Clip>, said: std.sync.Channel<Said>, home: u32) needs { std.tasks.Tasks, Win32, Http } {
+    let .Some(wire) = Wire.open(m) else { return }
+    wire.warm()
+    let first: Option<blood_rain.Clip> = .None
+    loop {
+        let clip = if first is .Some(c) { c.clone() } else { clips.recv() catch { std.sync.ChannelClosed { .. } => break } }
+        first = .None
+        let socket = match wire.socket(m) {
+            .Ok(s) => s
+            .Err(why) => {
+                give_up(clip, clips, said, home, why)
+                continue
+            }
+        }
+        let news: std.sync.Channel<str> = std.sync.Channel.unbounded()
+        scope {
+            let reading = fork { read_along(socket, news) }
+            first = talk(m, socket, clip, clips, news, said, home)
+            let _ = Http.shut(socket)
+            std.tasks.Task.join_ok(move reading)
+        }
+        std.sync.Channel.release(move news)
+        if clips.is_closed() { break }
+    }
+    wire.close()
+}
+
+priv fn report(said: std.sync.Channel<Said>, home: u32, id: u64, text: str, early: bool, still: bool, trouble: str) needs { Win32 } {
+    let _ = said.send(Said { id, text: text.clone(), early, still, trouble: trouble.clone() })
+    let _ = Win32.post(home, SAW, 0, 0)
+}
+
+/// Lets the rest of a sentence go and says why, once.
+priv fn give_up(clip: blood_rain.Clip, clips: std.sync.Channel<blood_rain.Clip>, said: std.sync.Channel<Said>, home: u32, why: str) needs { Win32 } {
+    let (id, last) = (clip.id, clip.last)
+    while !last {
+        let c = clips.recv() catch { std.sync.ChannelClosed { .. } => return }
+        id = c.id
+        last = c.last
+    }
+    report(said, home, id, "", false, true, "The speech server $why")
+}
+
+/// Whole messages from the server, until the connection ends.
+priv fn read_along(socket: u64, news: std.sync.Channel<str>) needs { Http } {
+    let whole = std.bytes.Bytes.new()
+    let part: Vec<u8> = Vec.filled(16384, 0)
+    loop {
+        let (got, kind) = (0u32, 0u32)
+        if Http.listen(socket, mut part, 16384, mut got, mut kind) != 0 || kind == 4 { break }
+        whole.push_bytes(part.slice(0, got.to_u64()))
+        // 3 is a piece of a longer text.
+        if kind == 3 { if whole.len() > 1000000 { break }; continue }
+        let _ = news.send(whole.to_str() ?? "")
+        whole.clear()
+    }
+    std.sync.Channel.close(news)
+}
+
+/// Runs one connection. If it was lost, gives back the sentence to say again on a new one.
+priv fn talk(m: Model, socket: u64, first: blood_rain.Clip, clips: std.sync.Channel<blood_rain.Clip>, news: std.sync.Channel<str>, said: std.sync.Channel<Said>, home: u32) -> Option<blood_rain.Clip> needs { Win32, Http } {
+    let _ = post(socket, "{\"type\":\"session.update\",\"session\":{\"type\":\"transcription\",\"audio\":{\"input\":{\"format\":{\"type\":\"audio/pcm\",\"rate\":24000},\"transcription\":{\"model\":${std.json.encode(m.name)},\"delay\":\"low\"},\"turn_detection\":null}}}}")
+    let line = Line { id: first.id, sent: 0, loose: 0, closed: 0, parts: Vec.new(), old: Vec.new(), trouble: "" }
+    let clip = first.clone()
+    // When the last pause began to count, the newest words, and those that were passed on.
+    let (paused_at, newest_at): (u64, u64) = (0, 0)
+    let (newest, drafted) = ("", "")
+    loop {
+        if clip.id != line.id { line.next(clip.id); paused_at = 0; newest = ""; drafted = ""; report(said, home, clip.id, "", true, false, "") }
+        let shown = line.text()
+        if !line.send(socket, clip) || news.is_closed() {
+            // Once is enough: a sentence that already had a new connection does not get another one.
+            if clip.id != first.id { return .Some(clip) }
+            Win32.sleep(100)
+            while news.try_recv() is .Ok(text) { line.learn(text) }
+            give_up(clip, clips, said, home, "ended the connection. ${line.trouble}")
+            return .None
+        }
+        let late = Win32.ticks() + LATE_MS
+        if clip.still && !clip.last { paused_at = Win32.ticks() }
+        // After the last sound, wait for the last words. Before that, wait for the next sound.
+        loop {
+            while news.try_recv() is .Ok(text) { line.learn(text) }
+            if clip.last {
+                if !line.is_ready() && !news.is_closed() && Win32.ticks() < late { Win32.sleep(5); continue }
+                let trouble = if line.is_ready() && line.trouble.is_empty() { "" } else { "The speech server did not finish. ${line.trouble}" }
+                report(said, home, line.id, line.text(), false, true, trouble)
+                if !trouble.is_empty() { return .None }
+                clip = clips.recv() catch { std.sync.ChannelClosed { .. } => return .None }
+                break
+            }
+            let text = line.text()
+            // A stop counts at once.
+            if text != shown && blood_rain.is_halt(text) { report(said, home, line.id, text, true, false, ""); shown = text.clone() }
+            // What was said up to the pause may be the whole sentence. The server confirms the words only later.
+            let now = Win32.ticks()
+            if text != newest { newest = text.clone(); newest_at = now }
+            let whole = text.ends_with(".") || text.ends_with("?") || text.ends_with("!") || now >= std.num.max(newest_at, paused_at) + SETTLED_MS
+            if text != drafted && !text.is_empty() && whole && now < paused_at + PAUSE_MS { report(said, home, line.id, text, true, true, ""); drafted = text.clone() }
+            if clips.try_recv() is .Ok(c) { clip = move c; break }
+            if clips.is_closed() { return .None }
+            Win32.sleep(5)
+        }
+    }
+}

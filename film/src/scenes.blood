@@ -1,0 +1,269 @@
+/// The scenes between the recordings. `t` is seconds since the shot began, `now` seconds since the film began.
+namespace blood_rain_film
+
+/// A line of words that come up one after another, with a step of 0.09 s.
+fn words(f: Font, mut l: Layer, s: str, x: f32, y: f32, size: f32, color: Color, t: f32, at: f32, align: Align) {
+    let w = f.width(s, size)
+    let left = match align { .Left => x, .Center => x - w / 2.0, .Right => x - w }
+    let i: f32 = 0.0
+    for word in s.split(" ") {
+        let u = come(t, at + i * 0.09)
+        left = f.draw(mut l, word, left, y + (1.0 - u) * size * 0.45, size, color, clamp(u, 0.0, 1.0), .Left) + f.width(" ", size)
+        i += 1.0
+    }
+}
+
+/// Place `i` that the eye looks at.
+priv fn spot(i: u64, seed: u64) -> (f32, f32) { ((rand(i * 7 + seed) - 0.5) * 0.95, (rand(i * 7 + seed + 3) - 0.5) * 0.62) }
+
+/// Where the eye looks at second `t`: it rests, and then jumps. That jump is a saccade.
+fn glance(t: f32, seed: u64) -> (f32, f32) {
+    let n = (t / 0.62).to_u64()
+    let u = ramp(0.0, 0.055, t - n.to_f32() * 0.62)
+    let (a, b) = (spot(n, seed), spot(n + 1, seed))
+    (mix(a.0, b.0, u), mix(a.1, b.1, u))
+}
+
+/// 1, and for a moment 0 at each blink.
+fn lid(t: f32, blinks: [f32]) -> f32 {
+    let v: f32 = 1.0
+    for b in blinks { v = std.f32.min(v, clamp((t - b).abs() / 0.075, 0.0, 1.0)) }
+    v
+}
+
+/// A round splash on the ground at `y`, `t` seconds after it was hit.
+fn splash(x: f32, y: f32, t: f32, much: f32, mut out: Vec<Blob>) {
+    if t <= 0.0 || t > 1.3 { return }
+    for i in 0..22u64 {
+        let a = 0.5 + 2.14 * rand(i + 70)
+        let v = (0.9 + 1.5 * rand(i + 170)) * much
+        let (px, py) = (x + std.f32.cos(a) * v * t, y + std.f32.sin(a) * v * t - 2.6 * t * t)
+        let r = (0.010 + 0.022 * rand(i + 270)) * much * (1.0 - ramp(0.7, 1.3, t))
+        if r > 0.002 { out.push(limb(px, py, r, px - std.f32.cos(a) * v * 0.03, py - (std.f32.sin(a) * v - 5.2 * t) * 0.03, r * 0.35, 0.03, .Blood)) }
+    }
+}
+
+pub fn title(f: Fonts, mut l: Layer, t: f32) {
+    let blobs: Vec<Blob> = []
+    // One drop falls, lands, and opens its eye.
+    let land: f32 = 0.95
+    let (x, size) = (1.14f32, 0.92f32)
+    if t < land {
+        let k = t / land
+        drop(x, 1.9 - 1.95 * k * k, size * 0.72, 0.0, .Blood, mut blobs)
+        flesh(mut l, blobs, .None, 1.0)
+    } else {
+        let u = t - land
+        let shake = std.f32.exp(-5.0 * u) * std.f32.cos(u * 17.0)
+        drop(x, -0.02 - 0.10 * shake, size * (1.0 - 0.16 * shake), shake * 0.8, .Blood, mut blobs)
+        splash(x, -0.40, u, 1.0, mut blobs)
+        let (gx, gy) = if t < 2.1 { (-0.55f32, 0.10f32) } else { (-0.55 + 0.25 * ramp(2.1, 2.16, t), 0.10 - 0.42 * ramp(2.1, 2.16, t)) }
+        flesh(mut l, blobs, .Some(drop_eye(x, -0.02 - 0.10 * shake, size * (1.0 - 0.16 * shake), gx, gy, ramp(1.35, 1.6, t) * lid(t, [3.1]))), 1.0)
+    }
+    words(f.bold, mut l, "Tell your computer", 120.0, 500.0, 138.0, INK, t, 0.35, .Left)
+    words(f.bold, mut l, "what to do.", 120.0, 650.0, 138.0, RED, t, 1.25, .Left)
+}
+
+pub fn name(f: Fonts, mut l: Layer, t: f32) {
+    // The letters stand under the rain, and the first drop hits them.
+    words(f.bold, mut l, "Blood", 120.0, 520.0, 330.0, RED, t, 0.0, .Left)
+    words(f.bold, mut l, "Rain", 120.0, 800.0, 330.0, INK, t, 0.12, .Left)
+    words(f.plain, mut l, "Say it or type it. It sees your screen, and clicks.", 134.0, 930.0, 48.0, SOFT, t, 0.7, .Left)
+    let blobs: Vec<Blob> = []
+    let (x, y) = (1.14f32, -0.02 + 0.015 * std.f32.sin(t * 2.2))
+    drop(x, y, 0.92, 0.12 * std.f32.sin(t * 3.0), .Blood, mut blobs)
+    let (gx, gy) = glance(t + 0.4, 12)
+    flesh(mut l, blobs, .Some(drop_eye(x, y, 0.92, gx, gy, lid(t, [1.7]))), 1.0)
+}
+
+pub fn chart(f: Fonts, mut l: Layer, t: f32) {
+    words(f.bold, mut l, "Clicks in one minute.", 120.0, 170.0, 104.0, INK, t, 0.35, .Left)
+    words(f.plain, mut l, "The grid test. For each click a model looks at a new picture of the screen.", 124.0, 232.0, 38.0, SOFT, t, 0.6, .Left)
+    for i in 0..GRID.len() {
+        let (who, clicks, ms, ours) = GRID[i]
+        let x = 120.0 + i.to_f32() * 344.0
+        let u = come(t, 0.7 + i.to_f32() * 0.10)
+        // All fill at the same speed, so the longest takes longest.
+        let full = std.f32.min(clicks.to_f32(), 1500.0 * ramp(1.1, 3.9, t))
+        vial(mut l, x, 300.0 + (1.0 - u) * 60.0, 136.0, 520.0, full / 1500.0, if ours { .Blood } else { .Ice }, t + i.to_f32(), clamp(u, 0.0, 1.0))
+        let _ = f.bold.draw(mut l, grouped(full.to_u32()), x, 912.0, if ours { 78.0 } else { 64.0 }, if ours { RED } else { ICE }, u, .Left)
+        let _ = f.bold.draw(mut l, who, x + 2.0, 958.0, 30.0, INK, u, .Left)
+        let _ = f.plain.draw(mut l, "${grouped(ms)} ms each", x + 2.0, 996.0, 28.0, SOFT, u * ramp(2.8, 3.2, t), .Left)
+    }
+    let _ = f.plain.draw(mut l, "Blood Rain on our own page: the lower of 2 runs, with Jev the middle one of 3. The others: published by OpenAI, on theirs.", 122.0, 1046.0, 26.0, SOFT, ramp(1.4, 1.9, t), .Left)
+}
+
+/// 1411 as "1,411".
+fn grouped(n: u32) -> str { if n < 1000 { "$n" } else { let low = n % 1000; "${n / 1000},${if low < 10 { "00" } else if low < 100 { "0" } else { "" }}$low" } }
+
+pub fn meet(f: Fonts, mut l: Layer, t: f32) {
+    // Close to the eye, which jumps from place to place.
+    let blobs: Vec<Blob> = []
+    let grow = 1.0 + 0.05 * drift(t, 0.0)
+    let (x, y, size) = (0.92f32, 0.02f32, 1.5 * grow)
+    drop(x, y, size, 0.05 * std.f32.sin(t * 2.0), .Blood, mut blobs)
+    let (gx, gy) = glance(t, 41)
+    flesh(mut l, blobs, .Some(drop_eye(x, y, size, gx, gy, ramp(0.25, 0.6, t) * lid(t, [2.55, 2.8]))), 1.0)
+    words(f.bold, mut l, "Saccade", 120.0, 520.0, 214.0, RED, t, 0.55, .Left)
+    words(f.bold, mut l, "Our own vision engine.", 130.0, 620.0, 62.0, INK, t, 1.0, .Left)
+    words(f.plain, mut l, "A saccade is the quick jump of the eye.", 130.0, 690.0, 42.0, SOFT, t, 1.7, .Left)
+}
+
+/// Blood that runs from (`x0`, `y0`) to (`x1`, `y1`) in many thin streams, in dots.
+fn streams(mut l: Layer, x0: f32, y0: f32, wide: f32, x1: f32, y1: f32, close: f32, t: f32, much: f32) {
+    if much <= 0.0 { return }
+    for i in 0..26u64 {
+        let k = i.to_f32() / 25.0 - 0.5
+        for p in 0..230u64 {
+            let u = p.to_f32() / 229.0
+            if u > much { break }
+            let s = u * u * (3.0 - 2.0 * u)
+            let y = mix(y0 + k * wide, y1 + k * close, s) + 16.0 * std.f32.sin(u * 6.0 + i.to_f32() * 0.9 + t * 2.0) * u * (1.0 - u) * 4.0
+            let flow = (u * 2.6 - t * 1.9 + rand(i + 60) * 3.0).fract().abs()
+            soft(mut l, mix(x0, x1, u), y, 1.5 + 1.6 * ramp(0.80, 1.0, flow), 0.30 + 0.70 * ramp(0.75, 1.0, flow))
+        }
+    }
+}
+
+/// A small soft red dot.
+fn soft(mut l: Layer, x: f32, y: f32, r: f32, a: f32) {
+    for py in clamp(y - r - 1.0, 0.0, 1079.0).to_u64()..clamp(y + r + 2.0, 0.0, 1080.0).to_u64() {
+        for px in clamp(x - r - 1.0, 0.0, 1919.0).to_u64()..clamp(x + r + 2.0, 0.0, 1920.0).to_u64() {
+            let (dx, dy) = (px.to_f32() + 0.5 - x, py.to_f32() + 0.5 - y)
+            let d = r + 0.5 - (dx * dx + dy * dy).sqrt()
+            if d > 0.0 { l.dot(px, py, Color { r: 0.92, g: 0.10, b: 0.18 }, std.f32.min(d, 1.0) * a) }
+        }
+    }
+}
+
+/// The page of the grid test, small. `aim` shows where the engine says the drop is.
+fn page(mut l: Layer, x: f32, y: f32, u: f32, aim: f32) {
+    let side: f32 = 380.0
+    panel(mut l, x, y, side, side, 14.0, u) { px, py =>
+        let line = std.f32.min((px / 38.0).fract(), (py / 38.0).fract()) < 0.045
+        let (dx, dy) = ((px - 247.0) / 12.0, (py - 137.0) / 12.0)
+        let body = dx * dx + dy * dy < 1.0 || (dy < 0.0 && dy > -2.0 && dx.abs() < (2.0 + dy) * 0.44)
+        let edge = std.f32.min(std.f32.min(px, side - px), std.f32.min(py, side - py)) < 2.5
+        if body && aim <= 0.0 { Color { r: 0.92, g: 0.14, b: 0.23 } } else if edge { Color { r: 0.50, g: 0.15, b: 0.21 } } else if line { Color { r: 0.17, g: 0.07, b: 0.09 } } else { Color { r: 0.045, g: 0.02, b: 0.025 } }
+    }
+    if aim > 0.0 {
+        // A box closes in on the place.
+        let (cx, cy, r) = (x + 247.0, y + 133.0, 24.0 + 130.0 * (1.0 - clamp(aim, 0.0, 1.0)))
+        panel(mut l, cx - r, cy - r, 2.0 * r, 2.0 * r, 7.0, clamp(aim * 2.0, 0.0, 1.0)) { px, py =>
+            let edge = std.f32.min(std.f32.min(px, 2.0 * r - px), std.f32.min(py, 2.0 * r - py)) < 5.0
+            if edge { INK } else { Color { r: 0.36, g: 0.04, b: 0.08 } }
+        }
+    }
+}
+
+pub fn how(f: Fonts, mut l: Layer, t: f32) {
+    words(f.bold, mut l, "One look takes 33 ms.", 120.0, 170.0, 104.0, INK, t, 0.1, .Left)
+    streams(mut l, 508.0, 520.0, 330.0, 880.0, 545.0, 60.0, t, ramp(0.9, 1.9, t))
+    streams(mut l, 1050.0, 545.0, 60.0, 1410.0, 520.0, 30.0, t + 0.7, ramp(3.3, 4.1, t))
+    page(mut l, 122.0, 330.0, clamp(come(t, 0.35), 0.0, 1.0), 0.0)
+    page(mut l, 1418.0, 330.0, clamp(come(t, 3.7), 0.0, 1.0), clamp(come(t, 4.3), 0.0, 1.0) + 0.0001)
+    let blobs: Vec<Blob> = []
+    // It swells while the picture runs in.
+    let beat = 0.05 * ramp(1.4, 2.0, t) * std.f32.sin(t * 10.0) * (1.0 - ramp(3.6, 4.2, t))
+    let u = clamp(come(t, 0.6), 0.0, 1.1)
+    if u > 0.05 {
+        drop(0.0, 0.0, 0.66 * u * (1.0 + beat), 0.0, .Blood, mut blobs)
+        let side = if t < 3.2 { -0.62f32 } else { mix(-0.62, 0.62, ramp(3.2, 3.27, t)) }
+        flesh(mut l, blobs, .Some(drop_eye(0.0, 0.0, 0.66 * u * (1.0 + beat), side, 0.06, lid(t, [2.4]))), 1.0)
+    }
+    let said = [("The whole screen goes in", "as one picture. No cut-outs.", 312.0f32, 0.8f32), ("The model d1-2B reads it", "with 18 programs on the graphics card.", 960.0, 2.0), ("One place comes out", "and Blood Rain clicks there.", 1608.0, 4.3)]
+    for (a, b, x, at) in said {
+        let k = come(t, at)
+        let _ = f.bold.draw(mut l, a, x, 800.0 + (1.0 - k) * 24.0, 40.0, INK, k, .Center)
+        let _ = f.plain.draw(mut l, b, x, 850.0 + (1.0 - k) * 24.0, 32.0, SOFT, k, .Center)
+    }
+    words(f.plain, mut l, "Everything around the model is written in Blood. On NVIDIA cards, that includes the code on the card.", 960.0, 985.0, 36.0, INK, t, 5.2, .Center)
+}
+
+/// Two tubes that fill in the time that each one takes, `slow` times slower than real.
+fn duel(f: Fonts, mut l: Layer, t: f32, y: f32, theirs: str, a: f32, ours: str, b: f32, high: f32, slow: f32) {
+    let ms = std.f32.max(t, 0.0) * 1000.0 / slow
+    for (who, end, skin, k) in [(theirs.clone(), a, Skin.Ice, 0.0f32), (ours.clone(), b, .Blood, 1.0)] {
+        let top = y + k * (high + 58.0)
+        let now = std.f32.min(ms, end)
+        let done = ms >= end
+        let _ = f.bold.draw(mut l, who, 122.0, top + high * 0.5 + 13.0, 40.0, if skin == .Blood { INK } else { SOFT }, 1.0, .Left)
+        tube(mut l, 420.0, top, 1130.0, high, now / a, skin, t, 1.0)
+        let _ = f.bold.draw(mut l, "${now.to_u32()} ms", 1800.0, top + high * 0.5 + 22.0, 66.0, if !done { INK } else if skin == .Blood { RED } else { ICE }, 1.0, .Right)
+    }
+}
+
+pub fn race(f: Fonts, mut l: Layer, t: f32) {
+    words(f.bold, mut l, "Three times as fast.", 120.0, 170.0, 104.0, INK, t, 0.05, .Left)
+    words(f.plain, mut l, "Same model, same picture, same card. Shown 30 times slower.", 124.0, 232.0, 38.0, SOFT, t, 0.25, .Left)
+    duel(f, mut l, t - 0.7, 390.0, "llama.cpp", 105.0, "Saccade", 33.0, 150.0, 30.0)
+    let _ = f.plain.draw(mut l, "One look at 500,000 dots on an RTX 3070.", 122.0, 960.0, 32.0, SOFT, ramp(1.0, 1.5, t), .Left)
+}
+
+pub fn homes(f: Fonts, mut l: Layer, t: f32) {
+    words(f.bold, mut l, "One engine, three systems.", 960.0, 170.0, 104.0, INK, t, 0.4, .Center)
+    // One drop swells and tears into three.
+    let u = come(t, 1.2)
+    let blobs: Vec<Blob> = []
+    let size = mix(0.86, 0.60, clamp(u, 0.0, 1.0))
+    let eyes: [f32; 3] = [-1.0, 0.0, 1.0]
+    for k in eyes {
+        if k != 0.0 && u < 0.04 { continue }
+        let x = k * 1.10 * u
+        drop(x, 0.10 + 0.02 * std.f32.sin(t * 2.4 + k), size, k * 0.5 * std.f32.exp(-3.0 * std.f32.max(t - 1.2, 0.0)) * u, .Blood, mut blobs)
+        if k != 0.0 && u > 0.02 && u < 0.98 {
+            // The neck between them gets thin and snaps.
+            let r = 0.12 * (1.0 - u / 0.9)
+            if r > 0.004 { blobs.push(limb(0.0, 0.02, r * 1.6, x * 0.5, 0.0, r * 0.5, 0.10, .Blood)); blobs.push(limb(x * 0.5, 0.0, r * 0.5, x, 0.02, r * 1.6, 0.10, .Blood)) }
+        }
+    }
+    flesh(mut l, blobs, .None, 1.0)
+    for i in 0..3u64 {
+        let k = i.to_f32() - 1.0
+        let (gx, gy) = glance(t + k * 0.21, 90 + i * 17)
+        let x = k * 1.10 * u
+        let open = if i == 1 { lid(t, [1.15]) } else { ramp(1.7, 1.9, t) } * lid(t, [3.4 + k * 0.4])
+        // Each eye is drawn over its own drop.
+        let own: Vec<Blob> = []
+        drop(x, 0.10 + 0.02 * std.f32.sin(t * 2.4 + k), size, k * 0.5 * std.f32.exp(-3.0 * std.f32.max(t - 1.2, 0.0)) * u, .Blood, mut own)
+        if u > 0.75 || i == 1 { flesh(mut l, own, .Some(drop_eye(x, 0.10 + 0.02 * std.f32.sin(t * 2.4 + k), size, gx * 0.8, gy * 0.8, open)), if i == 1 && u < 0.75 { 0.0 } else { ramp(1.62, 1.75, t) }) }
+    }
+    let homes = [("Windows", "NVIDIA card", "Runs Blood Rain today", true), ("Linux", "NVIDIA card", "Experimental", false), ("Mac", "Metal, Apple silicon", "Experimental", false)]
+    for i in 0..3u64 {
+        let (system, card, state, ready) = homes[i]
+        let (x, k) = (960.0 + (i.to_f32() - 1.0) * 594.0, come(t, 1.9 + i.to_f32() * 0.14))
+        let _ = f.bold.draw(mut l, system, x, 760.0 + (1.0 - k) * 30.0, 76.0, INK, k, .Center)
+        let _ = f.plain.draw(mut l, card, x, 812.0 + (1.0 - k) * 30.0, 34.0, SOFT, k, .Center)
+        let _ = f.bold.draw(mut l, state, x, 866.0 + (1.0 - k) * 30.0, 36.0, if ready { RED } else { ICE }, k, .Center)
+    }
+    words(f.plain, mut l, "The Linux version gives the same answers as the Windows one. The Mac version still waits for its first Mac.", 960.0, 985.0, 34.0, INK, t, 3.2, .Center)
+}
+
+pub fn parts(f: Fonts, mut l: Layer, t: f32) {
+    words(f.bold, mut l, "Windows was too slow, too.", 120.0, 170.0, 104.0, INK, t, 0.35, .Left)
+    let _ = f.bold.draw(mut l, "Reading a page of text", 122.0, 300.0, 44.0, INK, ramp(0.6, 0.9, t), .Left)
+    duel(f, mut l, t - 1.0, 340.0, "Windows", 204.0, "Blood Rain", 20.0, 84.0, 14.0)
+    let _ = f.bold.draw(mut l, "Making a picture small enough to send", 122.0, 690.0, 44.0, INK, ramp(0.8, 1.1, t), .Left)
+    duel(f, mut l, t - 1.0, 730.0, "Windows", 20.0, "Blood Rain", 2.0, 84.0, 142.0)
+}
+
+pub fn numbers(f: Fonts, mut l: Layer, t: f32) {
+    let all = [(EXAM, "tasks done right with a real mouse", 0.15f32), ("0.3 ms", "from the answer of the model to the click", 0.65), ("6 ms", "or less, and it lets go when you take the mouse", 1.15)]
+    let y: f32 = 330.0
+    for (big, small, at) in all {
+        words(f.bold, mut l, big, 120.0, y, 200.0, if at < 0.3 { RED } else { INK }, t, at, .Left)
+        words(f.plain, mut l, small, 1000.0, y - 24.0, 40.0, SOFT, t, at + 0.2, .Left)
+        y += 290.0
+    }
+}
+
+pub fn ending(f: Fonts, mut l: Layer, t: f32) {
+    let blobs: Vec<Blob> = []
+    let (x, y) = (1.14f32, 0.0 + 0.012 * std.f32.sin(t * 2.0))
+    drop(x, y, 0.92, 0.10 * std.f32.sin(t * 2.6), .Blood, mut blobs)
+    let gx = -0.6 * (1.0 - ramp(1.2, 1.26, t))
+    // It looks at you, and closes its eye.
+    flesh(mut l, blobs, .Some(drop_eye(x, y, 0.92, gx, 0.0, lid(t, [2.2]) * (1.0 - ramp(3.9, 4.2, t)))), 1.0)
+    words(f.bold, mut l, "Blood Rain", 120.0, 540.0, 190.0, RED, t, 0.45, .Left)
+    words(f.bold, mut l, "Written in Blood. So is this film.", 130.0, 640.0, 52.0, INK, t, 0.9, .Left)
+}

@@ -1,0 +1,159 @@
+/// What the brain writes, and what the screen reader reports. Plain data, no provider or OS types.
+namespace blood_rain
+
+/// `kind` is a plain word for the brain, such as "button" or "box".
+pub struct Control { id: u64, kind: str, name: str, x: i32, y: i32, w: i32, h: i32 }
+
+/// One settled look at the screen. `moves` echoes the `Look` that asked for it, so a capture taken
+/// before the last action can be told from one taken after it. `print` changes when
+/// something on the screen changes that is not always moving. `grid` says where.
+/// `focus` is the control that has the keyboard, or 0 if the screen reader cannot tell.
+pub struct Screen { moves: u64, window: u64, print: u64, focus: u64, grid: Grid, controls: Vec<Control> }
+
+pub enum Op {
+    Click
+    DoubleClick
+    RightClick
+    Drag { to: Target }
+    Type { text: str, replace: bool }
+    Key { chord: str }
+    Scroll { dy: i32 }
+    /// Brings another window to the front. The brain sees only the window in front, so `note` keeps
+    /// what it read in this one.
+    Switch { note: str }
+    /// Text for the person, shown on the screen. Never spoken.
+    Say { text: str }
+    /// Draws something that stays until it is replaced or erased.
+    Draw { mark: Mark }
+    /// Puts a ready-made part on the screen, or replaces the one with the same id.
+    Part { part: Part }
+    /// Takes one drawing or part away, or all of them and the text for `""`.
+    Erase { id: str }
+    /// Starts a standing order, or replaces the one with the same name.
+    Order { order: Order }
+    /// Ends one standing order, or all of them for `""`.
+    EndOrder { name: str }
+}
+
+/// A drawing. `points` are pixels of the desktop. A ring or label sits at the line's target, if it has one.
+/// `size` is the height of the text, or the width of the pen.
+pub struct Mark { id: str, shape: str, points: Vec<Spot>, text: str, colour: u32, size: i32 }
+
+/// The `kind` of a window that is not in front. It has a name but no place, so only `Switch` can use it.
+pub const BEHIND: str = "other window"
+
+/// The `kind` of text that was read from the picture. Only for spots that no control names.
+pub const READ: str = "text"
+
+/// True for what only shows something or ends something. It never touches the person's apps, so it needs no hands.
+pub fn Op.is_harmless(op: Op) -> bool { op is .Say { .. } | .Draw { .. } | .Part { .. } | .Erase { .. } | .EndOrder { .. } }
+
+/// The window is a control too, named by its title, with the id `Screen.window`. A key sent to it goes
+/// to whatever has the keyboard.
+pub enum Target {
+    Named { name: str }
+    Point { x: i32, y: i32 }
+}
+
+/// `n` is unique per line. `careful` lets the brain ask for approval; it can never waive it.
+/// `at` means nothing for `Say`, `Erase` and orders that find their own spot.
+pub struct Line { n: u64, op: Op, at: Target, careful: bool }
+
+/// Where a line lands. An approval is good only for the same place.
+/// `to` is the control under the far end of a drag, or 0.
+@derive(Copy, Eq)
+pub struct Place { window: u64, control: u64, to: u64 }
+
+@derive(Copy, Eq)
+pub struct Spot { x: i32, y: i32 }
+
+/// One end of an action on a real screen. `control` is 0 on a bare spot.
+@derive(Copy)
+pub struct Hit { control: u64, index: Option<u64>, spot: Spot }
+
+/// `planned_on` is the grid of the screen the brain was looking at.
+pub fn Screen.hit(s: Screen, at: Target, planned_on: Grid) -> Option<Hit> {
+    let index = s.find(at)
+    if at is .Point { x, y } {
+        // A bare spot is a real place only while the pixels around it are the ones the brain saw.
+        if !s.grid.same_around(planned_on, x, y) { return .None }
+        let control: u64 = if index is .Some(i) { s.controls[i].id } else { 0 }
+        // A window or web page is under everything, so its title says nothing about this spot.
+        if index is .Some(i) { if s.controls[i].kind == "window" || s.controls[i].kind == "page" { index = .None } }
+        return .Some(Hit { control, index, spot: Spot { x, y } })
+    }
+    let .Some(i) = index else { return .None }
+    let spot = Spot { x: s.controls[i].x + s.controls[i].w / 2, y: s.controls[i].y + s.controls[i].h / 2 }
+    .Some(Hit { control: s.controls[i].id, index, spot })
+}
+
+/// Where a key aimed at `h` really goes. `.None` if another control has the keyboard.
+pub fn Screen.keys_go_to(s: Screen, h: Hit) -> Option<Hit> {
+    if h.control != s.window { return if h.control != 0 && h.control == s.focus { .Some(h) } else { .None } }
+    for i in 0..s.controls.len() {
+        if s.focus != 0 && s.controls[i].id == s.focus { return .Some(Hit { control: s.focus, index: .Some(i), spot: h.spot }) }
+    }
+    // The window's title says nothing about what the key will do, so drop the name.
+    .Some(Hit { index: .None, ..h })
+}
+
+pub fn Screen.is_behind(s: Screen, h: Hit) -> bool { if h.index is .Some(i) { s.controls[i].kind == BEHIND } else { false } }
+
+pub fn Screen.name_of(s: Screen, h: Hit) -> str { if h.index is .Some(i) { s.controls[i].name.clone() } else { "" } }
+
+/// The window as a place for keys and scrolling. Its title never counts as a name.
+pub fn Screen.itself(s: Screen) -> Hit {
+    for i in 0..s.controls.len() {
+        let c = s.controls[i]
+        if c.id == s.window { return Hit { control: s.window, index: .None, spot: Spot { x: c.x + c.w / 2, y: c.y + c.h / 2 } } }
+    }
+    Hit { control: s.window, index: .None, spot: Spot { x: 0, y: 0 } }
+}
+
+/// The names of all that can be used.
+pub fn Screen.choices(s: Screen) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for c in s.controls { if !c.name.is_empty() && c.kind != READ && c.kind != BEHIND { out.push(c.name.clone()) } }
+    out
+}
+
+/// The control at a spot, unless it is only the window or the page.
+pub fn Screen.under(s: Screen, x: i32, y: i32) -> Option<Control> {
+    let .Some(i) = s.find(.Point { x, y }) else { return .None }
+    if s.controls[i].kind == "window" || s.controls[i].kind == "page" { .None } else { .Some(s.controls[i].clone()) }
+}
+
+/// Index of the one control a line means, or `.None` if it is missing or ambiguous.
+priv fn Screen.find(s: Screen, at: Target) -> Option<u64> {
+    match at {
+        // Text read from the picture counts only where no control has the name.
+        .Named { name } => {
+            for read in [false, true] {
+                let hit: Option<u64> = .None
+                for i in 0..s.controls.len() {
+                    if s.controls[i].name == name && (s.controls[i].kind == READ) == read {
+                        if hit.is_some() { return .None }
+                        hit = .Some(i)
+                    }
+                }
+                if hit.is_some() { return hit }
+            }
+            .None
+        }
+        .Point { x, y } => {
+            let hit: Option<u64> = .None
+            let area: i64 = 0
+            for i in 0..s.controls.len() {
+                let (cx, cy) = (s.controls[i].x, s.controls[i].y)
+                let (w, h) = (s.controls[i].w, s.controls[i].h)
+                let size = w.to_i64() * h.to_i64()
+                let inside = x >= cx && y >= cy && x.to_i64() < cx.to_i64() + w.to_i64() && y.to_i64() < cy.to_i64() + h.to_i64()
+                if inside && (hit.is_none() || size < area) {
+                    hit = .Some(i)
+                    area = size
+                }
+            }
+            hit
+        }
+    }
+}

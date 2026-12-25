@@ -1,0 +1,20 @@
+/// Makes pictures small enough to send for every plan.
+namespace blood_rain.win
+
+/// Big enough to read small text, and small enough that common models do not shrink it again.
+pub const LONG_EDGE: u64 = 1424
+/// Enough to see which windows are where.
+pub const DESK_EDGE: u64 = 1000
+
+/// How a picture maps to the photo that is made of it.
+pub fn view_of(p: blood_rain.Picture, edge: u64) -> blood_rain.View {
+    let long = std.num.max(p.w, p.h)
+    let (w, h) = if long > edge { (std.num.max(p.w * edge / long, 1), std.num.max(p.h * edge / long, 1)) } else { (p.w, p.h) }
+    blood_rain.View { x: p.x, y: p.y, w: p.w, h: p.h, photo_w: w, photo_h: h }
+}
+
+/// The picture as JPEG, with its long side at most `edge`.
+pub fn photo(p: blood_rain.Picture, edge: u64) -> (Vec<u8>, blood_rain.View) needs { std.tasks.Tasks } {
+    let view = view_of(p, edge)
+    (if view.photo_w == p.w && view.photo_h == p.h { p.jpeg() } else { p.shrunk(view.photo_w, view.photo_h).jpeg() }, view)
+}

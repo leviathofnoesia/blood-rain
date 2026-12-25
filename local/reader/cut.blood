@@ -1,0 +1,22 @@
+/// Cuts the lines out of saved pictures, the way the reader does, so that it learns from what it will see.
+namespace blood_rain.win
+pub fn main() needs { std.sys.Host } { provide { std.Unsafe } { provide { std.tasks.PoolTasks } { go() } } }
+fn go() needs { std.sys.Host, std.Unsafe, std.tasks.Tasks } {
+    let list = std.sys.Fs.read_text(std.sys.Env.arg(0) ?? "") catch { std.sys.IoError { .. } => return, std.Malformed { .. } => return }
+    let out: Vec<u8> = Vec.new()
+    for line in std.text.split(list, "\n") {
+        let f = std.text.split(line, "\t")
+        if f.len() < 4 { continue }
+        let raw = std.sys.Fs.read("${f[1]}") catch { std.sys.IoError { .. } => continue }
+        let (id, w, h) = (std.num.parse_u64(f[0]) ?? 0, std.num.parse_u64(f[2]) ?? 0, std.num.parse_u64(f[3]) ?? 0)
+        let p = blood_rain.Picture { x: 0, y: 0, w, h, pixels: Vec.filled(w * h, 0) }
+        for i in 0..w * h { p.pixels[i] = raw[i * 4 + 2].to_u32() | raw[i * 4 + 1].to_u32() << 8 | raw[i * 4].to_u32() << 16 | 0xFF000000 }
+        let g = blood_rain.reading.Light.of(p)
+        for k in blood_rain.reading.strips(g) {
+            let c = g.cut(k)
+            for v in [id.to_u32(), k.l, k.t, k.r, k.b, c.w.to_u32()] { for b in 0..4u32 { out.push((v >> b * 8 & 255).to_u8()) } }
+            for d in c.dots { out.push((std.num.max(std.num.min(d, 1.0), -1.0) * 127.0 + 128.0).to_u8()) }
+        }
+    }
+    std.sys.Fs.write(std.sys.Env.arg(1) ?? "o.bin", out) catch { std.sys.IoError { .. } => () }
+}

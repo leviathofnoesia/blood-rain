@@ -1,0 +1,52 @@
+<!doctype html><meta charset=utf8><style>*{box-sizing:border-box}body{margin:0;width:1200px;height:1500px;overflow:hidden;position:relative}.b{position:absolute;white-space:pre-wrap}</style><body><script src=words.js></script><script>
+let q=new URLSearchParams(location.search),s=+q.get('s')*7919+13;
+const R=()=>{s|=0;s=s+0x6D2B79F5|0;let t=Math.imul(s^s>>>15,1|s);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296},I=n=>Math.floor(R()*n),P=a=>a[I(a.length)];
+for(let i=0;i<20;i++)R();
+const F=['Segoe UI','Segoe UI','Segoe UI','Arial','Arial','Verdana','Tahoma','Calibri','Georgia','Times New Roman','Trebuchet MS','Consolas','Courier New','Cambria','Candara','Corbel','Constantia','Bahnschrift','Franklin Gothic Medium','Lucida Console','Lucida Sans Unicode','Microsoft Sans Serif','Palatino Linotype','Segoe UI Variable Text','Segoe UI Variable Display','Cascadia Code','Ebrima','Gadugi','Leelawadee UI','Malgun Gothic','Nirmala UI','Yu Gothic','Sitka Text','Impact','Comic Sans MS'];
+const D='0123456789',L='abcdefghijklmnopqrstuvwxyz',U=L.toUpperCase(),X='!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~',Z='ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÑÒÓÔÕÖØÙÚÛÜÝßàáâãäåæçèéêëìíîïñòóôõöøùúûüýÿŒœŠšŽžĀāĂăĄąĆćČčĎďĐđĒēĖėĘęĚěĞğĢģĪīĮįİıĶķŁłŃńŅņŇňŐőŘřŚśŞşŤťŪūŮůŰűŹźŻżȘșȚț',Y='“”‘’–—…•·©®™€£¥°±×÷→←✓§«»¿¡½²³µ';
+const N=(n,a)=>{let o='';while(n--)o+=P(a);return o};
+const cap=w=>w[0].toUpperCase()+w.slice(1);
+const RU='оеаинтсрвлкмдпуяыьгзбчйхжшюцщэфъёіїєґ',GR='αεοιτνσρκπηυλμωδγθχφβξζψςάέήίόύώ';
+let script=R()<.05?RU:R()<.05?GR:'';
+function other(){let a=script,n=1+Math.floor(Math.pow(R(),1.4)*12),o='';while(n--)o+=a[Math.floor(Math.pow(R(),R()<.3?1:1.7)*a.length)];let k=R();return k<.65?o:k<.88?cap(o):o.toUpperCase()}
+function word(){if(script&&R()<.8){let w=other();return R()<.12?w+P([',','.',':','!','?']):w}let r=R();
+ if(r<.62){let w=WORDS[Math.floor(Math.pow(R(),1.6)*WORDS.length)];let k=R();return k<.62?w:k<.88?cap(w):w.toUpperCase()}
+ if(r<.70)return N(1+I(5),D);
+ if(r<.74)return P(['$','€','£',''])+N(1+I(3),D)+P(['.','.',','])+N(2,D)+P(['','%','']);
+ if(r<.77)return N(2,D)+P([':','/','-','.'])+N(2,D)+P(['','/'+N(4,D),':'+N(2,D)]);
+ if(r<.81){let w=P(WORDS);let i=I(w.length);return w.slice(0,i)+P(Z)+w.slice(i+1)+(R()<.3?P(Z):'')}
+ if(r<.84)return P(WORDS)+P(['@','.','_','-','/','://','#'])+P(WORDS)+P(['.com','.org','.txt','.io','','']);
+ if(r<.88)return N(3+I(8),L+U+D);
+ if(r<.91)return N(1+I(3),X);
+ if(r<.93)return P(Y)+(R()<.5?P(WORDS):'');
+ if(r<.96)return P(['(','[','"','“',"'",'{','<'])+P(WORDS)+P([')',']','"','”',"'",'}','>']);
+ return P(WORDS)+P([',','.',':',';','!','?','...','…',"'s",'*','+'])}
+const text=n=>{let o=[];while(n--)o.push(word());let t='';for(let i=0;i<o.length;i++)t+=(i?(R()<.9?' ':P(['\u2002','\u2002 ','   ','\u2003','\u00a0\u00a0','\u2003 '])):'')+o[i];return t};
+const hsl=(h,s,l,a)=>`hsla(${h},${s}%,${l}%,${a??1})`;
+function pair(){let h=I(360),d=R()<.42,s=I(100)*(R()<.5?0:1);let bg=d?hsl(h,s*.6,I(38)):hsl(h,s,100-I(R()<.7?8:42));let fg=d?hsl(I(360),R()<.6?0:I(100),62+I(39)):hsl(I(360),R()<.6?0:I(100),I(R()<.8?35:56));return[bg,fg]}
+function icon(z){let c=document.createElementNS('http://www.w3.org/2000/svg','svg');c.setAttribute('viewBox','0 0 24 24');c.style.cssText=`width:${z}px;height:${z}px;vertical-align:middle;margin-right:${3+I(9)}px`;let d='';for(let i=0;i<1+I(4);i++){let k=I(4);if(k==0)d+=`<circle cx=${4+I(16)} cy=${4+I(16)} r=${2+I(9)} />`;else if(k==1)d+=`<rect x=${1+I(10)} y=${1+I(10)} width=${4+I(12)} height=${4+I(12)} rx=${I(4)} />`;else{let p='M'+I(24)+' '+I(24);for(let j=0;j<2+I(4);j++)p+=(R()<.7?'L':'Q'+I(24)+' '+I(24)+' ')+I(24)+' '+I(24);d+=`<path d="${p}" />`}}c.innerHTML=d;c.setAttribute('fill',R()<.4?'currentColor':'none');c.setAttribute('stroke','currentColor');c.setAttribute('stroke-width',1+R()*2);return c}
+let[bg,fg]=pair();document.body.style.background=R()<.12?`linear-gradient(${I(360)}deg,${bg},${pair()[0]})`:bg;
+let pageFont=P(F),y=6;
+if(R()<.2){let c=document.createElement('canvas');c.width=1200;c.height=1500;c.style.cssText='position:absolute;left:0;top:0';let g=c.getContext('2d'),k=R();
+ let dark=R()<.6,col=a=>dark?hsl(I(360),I(70),8+I(34),a):hsl(I(360),I(70),66+I(32),a);g.fillStyle=col(1);g.fillRect(0,0,1200,1500);
+ for(let i=0;i<60+I(300);i++){g.fillStyle=col(.1+R()*.5);g.strokeStyle=k<.4?hsl(I(360),I(90),I(100),.5+R()*.5):col(.2+R()*.7);g.lineWidth=1+R()*(k<.4?3:14);g.beginPath();let x=I(1200),z=I(1500);
+  if(R()<.4){g.ellipse(x,z,5+I(220),5+I(120),R()*3,0,7);g.fill()}else{g.moveTo(x,z);for(let j=0;j<1+I(6);j++)g.quadraticCurveTo(x+=I(200)-100,z+=I(200)-100,x+=I(160)-80,z+=I(160)-80);g.stroke()}}
+ if(R()<.6)c.style.filter=`blur(${(R()*3).toFixed(1)}px)`;document.body.append(c);bg=null;fg=dark?hsl(I(360),R()<.6?0:I(60),80+I(21)):hsl(I(360),R()<.6?0:I(60),I(26))}
+const M=[];
+for(let turn=0;y<1470&&turn<90;turn++){let x=8+I(40),row=0;let[b2,f2]=R()<.45?pair():[null,fg];let many=R()<.45;
+ while(x<1100){let e=document.createElement('div');e.className='b';let z=R()<.75?11+I(9):R()<.8?18+I(18):9+I(3);let kind=R();
+  let width=many?60+I(260):300+I(800);width=Math.min(width,1190-x);
+  let st=`left:${x+R()}px;top:${y+R()}px;max-width:${width}px;font:${R()<.12?'italic ':''}${P([400,400,400,400,500,600,700,700,300])} ${z+(R()<.3?R():0)}px/${1.05+R()*.6} "${R()<.6?pageFont:P(F)}";color:${f2};`;
+  if(b2)st+=`background:${b2};padding:${2+I(12)}px ${4+I(18)}px;border-radius:${I(14)}px;`;
+  if(R()<.25)st+=`border:${1+I(2)}px solid ${R()<.5?'currentColor':hsl(I(360),50,50)};padding:${2+I(10)}px ${5+I(14)}px;`;
+  if(R()<.08)st+='text-decoration:underline;';if(R()<.06)st+=`letter-spacing:${(R()*2-.3).toFixed(2)}px;`;if(R()<.08)st+=`opacity:${.55+R()*.4};`;
+  e.style.cssText=st;if(R()<.22)e.append(icon(z*(1+R()*.5)));
+  let t=document.createTextNode(text(many?1+I(4):3+I(kind<.4?36:9)));e.append(t);if(R()<.06)e.append(icon(z));
+  document.body.append(e);let r=e.getBoundingClientRect();if(r.bottom>1495){e.remove();break}
+  M.push(t);row=Math.max(row,r.height);x+=r.width+12+I(many?60:400);if(!many&&R()<.7)break}
+ y+=row+3+I(18)}
+let d=devicePixelRatio,o=[];for(let t of M){let v=t.data,re=/\S+/g,m;while(m=re.exec(v)){let g=document.createRange();g.setStart(t,m.index);g.setEnd(t,m.index+m[0].length);let c=[...g.getClientRects()].filter(r=>r.width>0);
+ if(c.length==1){let r=c[0];o.push([+(r.left*d).toFixed(1),+(r.top*d).toFixed(1),+(r.right*d).toFixed(1),+(r.bottom*d).toFixed(1),m[0]])}
+ else{ /* a word cut over two lines: letter by letter */ let last=null;for(let k=0;k<m[0].length;k++){g.setStart(t,m.index+k);g.setEnd(t,m.index+k+1);let r=[...g.getClientRects()].pop();if(!r)continue;if(last&&Math.abs(last.t-r.top)<2){last.r=r.right;last.x+=m[0][k]}else{if(last)o.push([last.l*d,last.t*d,last.r*d,last.b*d,last.x]);last={l:r.left,t:r.top,r:r.right,b:r.bottom,x:m[0][k]}}}if(last)o.push([last.l*d,last.t*d,last.r*d,last.b*d,last.x])}}}
+let u=R();if(u<.12)document.body.style.filter=`blur(${(.25+R()*.4).toFixed(2)}px)`;else if(u<.22){let v=document.createElement('div');v.style.cssText=`position:absolute;inset:0;background:${R()<.7?'#000':'#fff'};opacity:${(.3+R()*.4).toFixed(2)}`;document.body.append(v)}
+let p=document.createElement('script');p.type='truth';p.textContent=btoa(unescape(encodeURIComponent(JSON.stringify(o))));document.body.append(p)</script>

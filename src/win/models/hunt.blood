@@ -1,0 +1,90 @@
+/// What the eyes remember of the thing that an order looks for.
+namespace blood_rain.win
+
+/// The thing that one order looks for. `asked` is the picture the model had last, and `asked_at` when that was or when its answer came. While it is `waiting`, the model has it.
+/// `at` is where it last was, `moving` if it moved while the model thought, and `told` when an order last heard of it.
+/// `fooled` counts the duds since the words of the order were last put to the test.
+pub struct Hunt { order: u64, asked: Option<blood_rain.Picture>, asked_at: u64, waiting: bool, at: Option<blood_rain.Patch>, told: u64, again: bool, ok: bool, moving: bool, duds: Vec<Dud>, proofs: Vec<Proof>, fooled: u64 }
+
+/// A thing that went away after our click, so it was the right one.
+pub struct Proof { picture: blood_rain.Picture, thing: blood_rain.Patch }
+
+priv const MOST_PROOFS: u64 = 2
+/// One dud may be a slow app.
+priv const MOST_FOOLED: u64 = 2
+
+/// A thing that stayed as it was after our click at `told`. Either it is the wrong one, or its app is slow. Until `until` the model looks for another one.
+@derive(Copy) pub struct Dud { thing: blood_rain.Patch, told: u64, until: u64 }
+
+priv const DUD_MS: u64 = 2000
+/// If there is no other one, it was right, and gets another click this long after the last one.
+priv const ONLY_MS: u64 = 500
+
+pub fn Hunt.new(order: u64) -> Hunt { Hunt { order, asked: .None, asked_at: 0, waiting: false, at: .None, told: 0, again: false, ok: true, moving: false, duds: [], proofs: [], fooled: 0 } }
+
+/// A thing that is still at its place is not reported again before this, and after trouble the model is asked a bit later.
+priv const STILL_MS: u64 = 200
+/// The time from our click until the page surely shows what it did. If it is taken for a dud too soon, the right thing is painted over and a wrong one gets the next click.
+priv const SHOWS_MS: u64 = 130
+priv const TROUBLE_MS: u64 = 2000
+/// The model does not point at the same thing the same way twice.
+priv const SHAKY: u64 = 6
+
+/// If the model should look at this picture, and then if a click on the thing changed nothing there. The same picture gets the same answer.
+pub fn Hunt.next(h: Hunt, now: u64, p: blood_rain.Picture) -> Option<bool> {
+    if h.waiting { return .None }
+    let .Some(old) = h.asked else { return .Some(false) }
+    if !h.ok { return if now >= h.asked_at + TROUBLE_MS { .Some(h.again) } else { .None } }
+    if h.at is .Some(at) {
+        // Found, and its place looks as before: a click there changed nothing, or did not come yet.
+        let there = if h.moving { old.follow(p, at).is_some() } else { old.still_there(p, at) }
+        return if (now < h.told + SHOWS_MS && there) || (now < h.told + STILL_MS && old.untouched(p, at)) { .None } else { .Some(there) }
+    }
+    // A dud whose time is over may be looked at again, also if nothing moved.
+    for d in h.duds { if now >= d.until { return .Some(false) } }
+    if old.equals(p) { .None } else { .Some(false) }
+}
+
+/// Where a thing will be when a click gets there, if it was at `then` in the picture that the model had, and is at `at` now.
+pub fn Hunt.ahead(h: Hunt, now: u64, then: blood_rain.Spot, at: blood_rain.Spot) -> blood_rain.Spot {
+    let age = std.num.max((now - h.asked_at).to_i32(), AHEAD_MS)
+    blood_rain.Spot { x: at.x + (at.x - then.x) * AHEAD_MS / age, y: at.y + (at.y - then.y) * AHEAD_MS / age }
+}
+
+/// A frame is this old when we get it and the click has arrived.
+priv const AHEAD_MS: i32 = 25
+
+/// True if an order heard of this place a moment ago. What it did there may not show yet.
+pub fn Hunt.knows(h: Hunt, now: u64, spot: blood_rain.Spot) -> bool {
+    let .Some(at) = h.at else { return false }
+    now < h.told + STILL_MS && far(at.at.x, spot.x) <= SHAKY && far(at.at.y, spot.y) <= SHAKY
+}
+
+/// The duds that are still on the picture `p`, and where. `stays` if the last thing got a click and is still there.
+priv fn Hunt.duds_on(h: Hunt, now: u64, p: blood_rain.Picture, stays: bool) -> Vec<Dud> {
+    let out: Vec<Dud> = []
+    let .Some(old) = h.asked else { return out }
+    for d in h.duds { if now < d.until { if old.follow(p, d.thing) is .Some(at) { out.push(Dud { thing: blood_rain.Patch { at, ..d.thing }, ..d }) } } }
+    if stays { if h.at is .Some(thing) { if old.follow(p, thing) is .Some(at) { out.push(Dud { thing: blood_rain.Patch { at, ..thing }, told: h.told, until: now + DUD_MS }) } } }
+    out
+}
+
+/// Learns from the last click: the thing is still there (`stays`), or it went away.
+pub fn Hunt.learn(mut h: Hunt, now: u64, p: blood_rain.Picture, stays: bool) {
+    h.duds = h.duds_on(now, p, stays)
+    if stays { h.fooled += 1; return }
+    let .Some(thing) = h.at else { return }
+    let .Some(picture) = std.mem.replace(mut h.asked, .None) else { return }
+    if h.proofs.len() == MOST_PROOFS { let _ = h.proofs.remove(0) catch { std.NotFound => return } }
+    h.proofs.push(Proof { picture: move picture, thing })
+}
+
+/// The model found nothing beside the duds.
+pub fn Hunt.only_duds(mut h: Hunt) { for i in 0..h.duds.len() { h.duds[i].until = std.num.min(h.duds[i].until, h.duds[i].told + ONLY_MS) } }
+
+/// What the words of the order should be tested on, if it is time for that.
+pub fn Hunt.test(mut h: Hunt) -> Option<Vec<Proof>> {
+    if h.fooled < MOST_FOOLED { return .None }
+    h.fooled = 0
+    .Some(h.proofs.clone())
+}

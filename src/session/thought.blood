@@ -1,0 +1,26 @@
+/// What one call to the thinker leaves behind.
+namespace blood_rain
+
+/// One call to the thinker, and the lines it has written that did not run yet. A new one starts with everything unset.
+struct Thought {
+    /// The answer is still coming. `heard` is when the last piece of it came.
+    open: bool
+    heard: u64
+    why: Why
+    /// The screen that it was asked about.
+    print: u64
+    grid: Grid
+    /// The thinker said that there is nothing more to do.
+    ending: bool
+    /// The plan broke off at a call that made no sense.
+    garbled: bool
+    /// Some line has given input, or has shown something.
+    ran: bool
+    told: bool
+    queue: Vec<Line>
+    /// What the card asks about, for the first line of the queue, and if the person said yes to it.
+    place: Option<Place>
+    approved: bool
+}
+
+fn Thought.none() -> Thought { Thought { open: false, heard: 0, why: .Words, print: 0, grid: Grid.none(), ending: false, garbled: false, ran: false, told: false, queue: Vec.new(), place: .None, approved: false } }

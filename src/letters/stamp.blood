@@ -1,0 +1,70 @@
+/// Turns the outline of a letter into dots. Each dot says how much of it the letter covers, worked out exactly
+/// from the area and not from samples.
+namespace blood_rain.letters
+
+/// `left` and `top` say where the picture lies from the pen on the line of writing. `at` is where its dots start.
+@derive(Copy) pub struct Stamp { left: i32, top: i32, w: u64, h: u64, at: u64 }
+
+/// Draws a letter at `sx` by `sy` dots for each font unit, moved right by `shift` of a dot, and adds its dots to `out`.
+pub fn Face.stamp(f: Face, glyph: u32, sx: f32, sy: f32, shift: f32, mut out: Vec<u8>) -> Stamp {
+    let sides = f.sides(glyph, std.num.max(sx, sy))
+    let none = Stamp { left: 0, top: 0, w: 0, h: 0, at: out.len() }
+    if sides.is_empty() { return none }
+    let (l, t, r, b) = (1.0e9f32, 1.0e9f32, -1.0e9f32, -1.0e9f32)
+    for i in 0..sides.len() {
+        let s = sides[i]
+        // From here on in dots, with y going down.
+        let q = Side { x0: s.x0 * sx + shift, y0: -s.y0 * sy, x1: s.x1 * sx + shift, y1: -s.y1 * sy }
+        sides[i] = q
+        l = std.num.min(l, std.num.min(q.x0, q.x1))
+        r = std.num.max(r, std.num.max(q.x0, q.x1))
+        t = std.num.min(t, std.num.min(q.y0, q.y1))
+        b = std.num.max(b, std.num.max(q.y0, q.y1))
+    }
+    if r - l > 2000.0 || b - t > 2000.0 { return none }
+    let (left, top) = (std.f32.floor(l), std.f32.floor(t))
+    let (w, h) = ((r - left).to_u64() + 1, (b - top).to_u64() + 1)
+    // Each side notes how much more is covered from its place on to the right. The sum along a row is the cover.
+    let wide = w + 2
+    let sums: Vec<f32> = Vec.filled(wide * h, 0.0)
+    for s in sides { slope(mut sums, wide, h, s.x0 - left, s.y0 - top, s.x1 - left, s.y1 - top) }
+    let at = out.len()
+    for y in 0..h {
+        let sum: f32 = 0.0
+        for x in 0..w { sum += sums[y * wide + x]; out.push((std.num.min(std.f32.abs(sum), 1.0) * 255.0 + 0.5).to_u8()) }
+    }
+    Stamp { left: left.to_i32(), top: top.to_i32(), w, h, at }
+}
+
+priv fn slope(mut sums: Vec<f32>, wide: u64, h: u64, ax: f32, ay: f32, bx: f32, by: f32) {
+    if ay == by { return }
+    let (way, x0, y0, x1, y1) = if ay < by { (1.0f32, ax, ay, bx, by) } else { (-1.0f32, bx, by, ax, ay) }
+    let lean = (x1 - x0) / (y1 - y0)
+    let x = x0
+    for y in y0.to_u64()..std.num.min(y1.to_u64() + 1, h) {
+        let high = std.num.min(y.to_f32() + 1.0, y1) - std.num.max(y.to_f32(), y0)
+        if high <= 0.0 { continue }
+        let next = x + lean * high
+        let d = high * way
+        let (from, to) = (std.num.max(std.num.min(x, next), 0.0), std.num.max(std.num.max(x, next), 0.0))
+        x = next
+        let first = from.to_u64()
+        let last = std.num.min(to.to_u64(), wide - 2)
+        let row = y * wide
+        if last <= first {
+            let share = (from + to) / 2.0 - first.to_f32()
+            sums[row + first] += d * (1.0 - share)
+            sums[row + first + 1] += d * share
+            continue
+        }
+        // The side crosses several dots.
+        let each = 1.0 / (to - from)
+        for i in first..last + 1 {
+            let (p, q) = (std.num.max(i.to_f32(), from), std.num.min(i.to_f32() + 1.0, to))
+            let part = (q - p) * each
+            let share = (p + q) / 2.0 - i.to_f32()
+            sums[row + i] += d * part * (1.0 - share)
+            sums[row + i + 1] += d * part * share
+        }
+    }
+}

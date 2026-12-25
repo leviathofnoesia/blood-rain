@@ -1,0 +1,69 @@
+/// Cuts a line of text out of a picture, always at the same height and with the letters bright on dark.
+namespace blood_rain.reading
+
+/// The height of a line when it is read.
+pub const TALL: u64 = 24
+
+/// A line of text that is `w` by `TALL` dots, row by row. 0 is the background and 1 the strongest ink.
+pub struct Line { w: u64, dots: Vec<f32> }
+
+pub fn Light.cut(p: Light, s: Strip) -> Line {
+    let edge = s.high() / 12 + 1
+    let (l, t) = (s.l.to_f32() - edge.to_f32(), s.t.to_f32() - edge.to_f32())
+    let step = (s.high() + edge * 2).to_f32() / TALL.to_f32()
+    let w = std.num.max(((s.wide() + edge * 2).to_f32() / step + 0.5).to_u64(), 4)
+    let (across, down) = (Shares.new(l, step, w, p.w), Shares.new(t, step, TALL, p.h))
+    // First every row at its new width, then the rows on top of each other.
+    let (first, last) = (down.from[0], down.from[TALL - 1] + down.each)
+    let rows: Vec<f32> = Vec.filled((last - first) * w, 0.0)
+    for y in first..last {
+        let from = std.num.min(y, p.h - 1) * p.w
+        for x in 0..w {
+            let sum: f32 = 0.0
+            for k in 0..across.each { sum += p.dots[from + std.num.min(across.from[x] + k, p.w - 1)].to_f32() * across.part[x * across.each + k] }
+            rows[(y - first) * w + x] = sum
+        }
+    }
+    let out: Vec<f32> = Vec.filled(TALL * w, 0.0)
+    for y in 0..TALL { for k in 0..down.each {
+        let (part, from) = (down.part[y * down.each + k], (down.from[y] + k - first) * w)
+        if part != 0.0 { for x in 0..w { out[y * w + x] += rows[from + x] * part } }
+    } }
+    ink(mut out)
+    Line { w, dots: move out }
+}
+
+/// Which old dots make a new one, and how much of each.
+priv struct Shares { each: u64, from: Vec<u64>, part: Vec<f32> }
+
+priv fn Shares.new(start: f32, step: f32, n: u64, most: u64) -> Shares {
+    let reach = std.num.max(step, 1.0)
+    let each = std.f32.ceil(reach).to_u64() + 2
+    let s = Shares { each, from: Vec.with_capacity(n), part: Vec.filled(n * each, 0.0) }
+    for i in 0..n {
+        let middle = start + (i.to_f32() + 0.5) * step - 0.5
+        let first = std.num.max(std.f32.floor(middle - reach) + 1.0, 0.0).to_u64()
+        s.from.push(std.num.min(first, most - 1))
+        let all: f32 = 0.0
+        for k in 0..each { let v = std.num.max(1.0 - std.f32.abs((first + k).to_f32() - middle) / reach, 0.0); s.part[i * each + k] = v; all += v }
+        if all > 0.0 { for k in 0..each { s.part[i * each + k] /= all } } else { s.part[i * each] = 1.0 }
+    }
+    s
+}
+
+/// The most common brightness is the background. The ink is what differs from it.
+priv fn ink(mut dots: Vec<f32>) {
+    let counts: Vec<u32> = Vec.filled(34, 0)
+    for d in dots { counts[(d / 8.0).to_u64() + 1] += 1 }
+    let best: u64 = 1
+    for i in 1..33u64 { if counts[i - 1] + counts[i] * 2 + counts[i + 1] > counts[best - 1] + counts[best] * 2 + counts[best + 1] { best = i } }
+    let (sum, n) = (0.0f32, 0.0f32)
+    for d in dots { let k = (d / 8.0).to_u64() + 1; if k + 1 >= best && k <= best + 1 { sum += d; n += 1.0 } }
+    let paper = sum / std.num.max(n, 1.0)
+    let (above, below) = (0.0f32, 0.0f32)
+    for d in dots { let v = d - paper; if v > 0.0 { above += v } else { below -= v } }
+    let way: f32 = if above > below { 1.0 } else { -1.0 }
+    let most: f32 = 8.0
+    for d in dots { most = std.num.max(most, (d - paper) * way) }
+    for i in 0..dots.len() { dots[i] = (dots[i] - paper) * way / most }
+}

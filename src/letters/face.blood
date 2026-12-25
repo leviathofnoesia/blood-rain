@@ -1,0 +1,187 @@
+/// Reads a font file: which outline belongs to a character, how wide it is, and its curves.
+/// TrueType outlines only, which is what every font of Windows has. A place outside the file reads as 0, so a
+/// broken font draws nothing instead of stopping the program.
+namespace blood_rain.letters
+
+/// Places of the tables in `data`. `wide` is how many glyphs have a width of their own.
+pub struct Face { data: Vec<u8>, map: u64, format: u32, places: u64, long: bool, shapes: u64, widths: u64, wide: u64, units: f32, up: f32, down: f32, x_height: f32 }
+
+/// One straight piece of an outline, in font units with y going up.
+@derive(Copy) pub struct Side { x0: f32, y0: f32, x1: f32, y1: f32 }
+
+@inline priv fn byte(d: Vec<u8>, i: u64) -> u32 { if i < d.len() { d[i].to_u32() } else { 0 } }
+@inline priv fn two(d: Vec<u8>, i: u64) -> u32 { byte(d, i) << 8 | byte(d, i + 1) }
+@inline priv fn four(d: Vec<u8>, i: u64) -> u32 { two(d, i) << 16 | two(d, i + 2) }
+@inline priv fn signed(d: Vec<u8>, i: u64) -> i32 { let v = two(d, i).to_i32(); if v > 32767 { v - 65536 } else { v } }
+
+/// Where a table starts. Its name is four letters. 0 if it is not there.
+priv fn table(d: Vec<u8>, start: u64, name: u32) -> u64 {
+    for i in 0..two(d, start + 4).to_u64() { let at = start + 12 + i * 16; if four(d, at) == name { return four(d, at + 8).to_u64() } }
+    0
+}
+
+/// `.None` if this is not a font that we can read.
+pub fn Face.new(move data: Vec<u8>) -> Option<Face> {
+    // A collection holds several fonts. The first one is the plain one.
+    let start = if four(data, 0) == 0x74746366 { four(data, 12).to_u64() } else { 0 }
+    let (head, hhea, os2, cmap) = (table(data, start, 0x68656164), table(data, start, 0x68686561), table(data, start, 0x4F532F32), table(data, start, 0x636D6170))
+    let (shapes, places, widths) = (table(data, start, 0x676C7966), table(data, start, 0x6C6F6361), table(data, start, 0x686D7478))
+    if head == 0 || hhea == 0 || cmap == 0 || shapes == 0 || places == 0 || widths == 0 { return .None }
+    let (map, format) = (0u64, 0u32)
+    for i in 0..two(data, cmap + 2).to_u64() {
+        let at = cmap + four(data, cmap + 8 + i * 8).to_u64()
+        let f = two(data, at)
+        // Format 12 knows every character, format 4 only the first 65,536.
+        if two(data, cmap + 4 + i * 8) == 3 && (f == 12 || (f == 4 && format != 12)) { map = at; format = f }
+    }
+    if map == 0 { return .None }
+    let units = std.num.max(two(data, head + 18), 16).to_f32()
+    let (up, down) = (signed(data, hhea + 4).to_f32() / units, -signed(data, hhea + 6).to_f32() / units)
+    let x_height = if os2 != 0 && two(data, os2) >= 2 { signed(data, os2 + 86).to_f32() / units } else { 0.0 }
+    let (long, wide) = (two(data, head + 50) == 1, std.num.max(two(data, hhea + 34).to_u64(), 1))
+    .Some(Face { data: move data, map, format, places, long, shapes, widths, wide, units, up, down, x_height })
+}
+
+/// The number of the outline for a character, or 0 if the font does not have it.
+pub fn Face.glyph(f: Face, c: u32) -> u32 {
+    let d = f.data
+    if f.format == 12 {
+        let (low, high) = (0u64, four(d, f.map + 12).to_u64())
+        while low < high {
+            let mid = (low + high) / 2
+            let at = f.map + 16 + mid * 12
+            if c < four(d, at) { high = mid } else if c > four(d, at + 4) { low = mid + 1 } else { return four(d, at + 8) + c - four(d, at) }
+        }
+        return 0
+    }
+    if c > 0xFFFF { return 0 }
+    let n = two(d, f.map + 6).to_u64()
+    let (low, high) = (0u64, n / 2)
+    while low < high { let mid = (low + high) / 2; if two(d, f.map + 14 + mid * 2) < c { low = mid + 1 } else { high = mid } }
+    let first = two(d, f.map + 16 + n + low * 2)
+    if low >= n / 2 || c < first { return 0 }
+    let shift = two(d, f.map + 16 + n * 2 + low * 2)
+    let at = f.map + 16 + n * 3 + low * 2
+    let skip = two(d, at)
+    if skip == 0 { return c + shift & 0xFFFF }
+    let g = two(d, at + skip.to_u64() + (c - first).to_u64() * 2)
+    if g == 0 { 0 } else { g + shift & 0xFFFF }
+}
+
+/// How far the next letter is, where 1 is the size of the font.
+pub fn Face.advance(f: Face, glyph: u32) -> f32 { two(f.data, f.widths + std.num.min(glyph.to_u64(), f.wide - 1) * 4).to_f32() / f.units }
+
+/// The place of an outline in the file, or 0 for a glyph without one, such as a space.
+priv fn Face.place(f: Face, glyph: u32) -> u64 {
+    let g = glyph.to_u64()
+    let (from, to) = if f.long { (four(f.data, f.places + g * 4).to_u64(), four(f.data, f.places + g * 4 + 4).to_u64()) } else { (two(f.data, f.places + g * 2).to_u64() * 2, two(f.data, f.places + g * 2 + 2).to_u64() * 2) }
+    if to <= from { 0 } else { f.shapes + from }
+}
+
+/// The outline as straight pieces. `fine` is how many dots one font unit gets, so that curves are cut just finely enough.
+pub fn Face.sides(f: Face, glyph: u32, fine: f32) -> Vec<Side> {
+    let out: Vec<Side> = Vec.new()
+    f.add(glyph, Turn { a: 1.0, b: 0.0, c: 0.0, d: 1.0, x: 0.0, y: 0.0 }, fine, 0, mut out)
+    out
+}
+
+/// Turns, stretches and moves the parts of a letter such as the dots of ä.
+@derive(Copy) priv struct Turn { a: f32, b: f32, c: f32, d: f32, x: f32, y: f32 }
+
+@inline priv fn Turn.of(t: Turn, x: f32, y: f32) -> blood_rain.Dot { blood_rain.Dot { x: t.a * x + t.c * y + t.x, y: t.b * x + t.d * y + t.y } }
+
+priv fn Face.add(f: Face, glyph: u32, t: Turn, fine: f32, depth: u32, mut out: Vec<Side>) {
+    let at = f.place(glyph)
+    if at == 0 || depth > 5 { return }
+    let rings = signed(f.data, at)
+    if rings < 0 { f.add_parts(at + 10, t, fine, depth, mut out) } else { f.add_rings(at + 10, rings.to_u64(), t, fine, mut out) }
+}
+
+@inline priv fn part(d: Vec<u8>, i: u64) -> f32 { signed(d, i).to_f32() / 16384.0 }
+@inline priv fn small(d: Vec<u8>, i: u64) -> f32 { let v = byte(d, i).to_f32(); if v > 127.0 { v - 256.0 } else { v } }
+
+/// A letter made of other letters.
+priv fn Face.add_parts(f: Face, start: u64, t: Turn, fine: f32, depth: u32, mut out: Vec<Side>) {
+    let d = f.data
+    let at = start
+    for _ in 0..64u64 {
+        let (flags, glyph) = (two(d, at), two(d, at + 2))
+        at += 4
+        let (x, y) = (0.0f32, 0.0f32)
+        if flags & 1 != 0 { x = signed(d, at).to_f32(); y = signed(d, at + 2).to_f32(); at += 4 } else {
+            x = small(d, at)
+            y = small(d, at + 1)
+            at += 2
+        }
+        // Without this flag the numbers name points to lay on each other, which no font of today does.
+        if flags & 2 == 0 { x = 0.0; y = 0.0 }
+        let (a, b, c, e) = (1.0f32, 0.0f32, 0.0f32, 1.0f32)
+        if flags & 8 != 0 { a = part(d, at); e = a; at += 2 } else if flags & 0x40 != 0 { a = part(d, at); e = part(d, at + 2); at += 4 } else if flags & 0x80 != 0 { a = part(d, at); b = part(d, at + 2); c = part(d, at + 4); e = part(d, at + 6); at += 8 }
+        let p = t.of(x, y)
+        f.add(glyph, Turn { a: t.a * a + t.c * b, b: t.b * a + t.d * b, c: t.a * c + t.c * e, d: t.b * c + t.d * e, x: p.x, y: p.y }, fine, depth + 1, mut out)
+        if flags & 0x20 == 0 { return }
+    }
+}
+
+priv fn Face.add_rings(f: Face, start: u64, rings: u64, t: Turn, fine: f32, mut out: Vec<Side>) {
+    let d = f.data
+    if rings == 0 { return }
+    let n = two(d, start + rings * 2 - 2).to_u64() + 1
+    let at = start + rings * 2 + 2 + two(d, start + rings * 2).to_u64()
+    if at + n / 256 > d.len() { return }
+    let flags: Vec<u32> = Vec.with_capacity(n)
+    while flags.len() < n {
+        let v = byte(d, at)
+        at += 1
+        flags.push(v)
+        if v & 8 != 0 { for _ in 0..byte(d, at) { flags.push(v) }; at += 1 }
+    }
+    let spots: Vec<blood_rain.Dot> = Vec.filled(n, blood_rain.Dot { x: 0.0, y: 0.0 })
+    for (small, same, is_x) in [(2u32, 16u32, true), (4, 32, false)] {
+        let v: i32 = 0
+        for i in 0..n {
+            if flags[i] & small != 0 { let by = byte(d, at).to_i32(); v = if flags[i] & same != 0 { v + by } else { v - by }; at += 1 } else if flags[i] & same == 0 { v += signed(d, at); at += 2 }
+            if is_x { spots[i].x = v.to_f32() } else { spots[i].y = v.to_f32() }
+        }
+    }
+    for i in 0..n { spots[i] = t.of(spots[i].x, spots[i].y) }
+    let from: u64 = 0
+    for r in 0..rings {
+        let to = std.num.min(two(d, start + r * 2).to_u64() + 1, n)
+        if to > from + 1 { add_ring(spots, flags, from, to, fine, mut out) }
+        from = std.num.max(from, to)
+    }
+}
+
+/// Points that are not on the line pull it towards them. Between two of those lies a point that is on it.
+priv fn add_ring(spots: Vec<blood_rain.Dot>, flags: Vec<u32>, from: u64, to: u64, fine: f32, mut out: Vec<Side>) {
+    let n = to - from
+    let on: Vec<bool> = [flags[i] & 1 != 0 for i in from..to]
+    let first = if on[0] { spots[from] } else if on[n - 1] { spots[to - 1] } else { middle(spots[from], spots[to - 1]) }
+    let pen = first
+    for i in (if on[0] { 1u64 } else { 0 })..n {
+        let p = spots[from + i]
+        // After a curve the pen is already here.
+        if on[i] { if on[i - 1] { out.push(Side { x0: pen.x, y0: pen.y, x1: p.x, y1: p.y }); pen = p }; continue }
+        let end = if i + 1 == n { first } else if on[i + 1] { spots[from + i + 1] } else { middle(p, spots[from + i + 1]) }
+        bend(pen, p, end, fine, mut out)
+        pen = end
+    }
+    if pen.x != first.x || pen.y != first.y { out.push(Side { x0: pen.x, y0: pen.y, x1: first.x, y1: first.y }) }
+}
+
+@inline priv fn middle(a: blood_rain.Dot, b: blood_rain.Dot) -> blood_rain.Dot { blood_rain.Dot { x: (a.x + b.x) / 2.0, y: (a.y + b.y) / 2.0 } }
+
+/// Cuts a curve into straight pieces that are off by less than a tenth of a dot.
+priv fn bend(a: blood_rain.Dot, b: blood_rain.Dot, c: blood_rain.Dot, fine: f32, mut out: Vec<Side>) {
+    let off = (std.f32.abs(a.x - 2.0 * b.x + c.x) + std.f32.abs(a.y - 2.0 * b.y + c.y)) * fine
+    let n = std.num.clamp(std.f32.sqrt(off * 2.5), 0.0, 15.0).to_u64() + 1
+    let last = a
+    for i in 1..n + 1 {
+        let t = i.to_f32() / n.to_f32()
+        let (p, q, r) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t), t * t)
+        let next = blood_rain.Dot { x: p * a.x + q * b.x + r * c.x, y: p * a.y + q * b.y + r * c.y }
+        out.push(Side { x0: last.x, y0: last.y, x1: next.x, y1: next.y })
+        last = next
+    }
+}

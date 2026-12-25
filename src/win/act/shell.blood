@@ -1,0 +1,290 @@
+/// Runs the controller against the real mouse and keyboard, all on one thread.
+namespace blood_rain.win
+
+priv const NUDGE: u64 = 6
+priv const NUDGE_MS: u64 = 250
+priv const DOUBLE_ESC_MS: u64 = 500
+priv const FOCUS_MS: u64 = 500
+
+pub struct Shell {
+    session: blood_rain.Session
+    hooks: Hooks
+    hand: Hand
+    act: u64
+    window: u64
+    steps: Vec<blood_rain.Step>
+    next: u64
+    ready_at: u64
+    focus_since: u64
+    holding: bool
+    /// Where the person left the pointer. It goes back there after each action.
+    home: blood_rain.Spot
+    moved: u64
+    moved_at: u64
+    esc_down: bool
+    esc_at: u64
+    ours: u64
+    /// Set once Windows stops calling our hooks. Nothing is sent after that.
+    blind: bool
+    /// The overlay's windows, or 0. Presses there are for us and are kept in `mail`.
+    panel: u64
+    edit: u64
+    mail: Vec<Msg>
+    /// When the person last pressed a key or button outside the overlay.
+    pressed_at: u64
+}
+
+/// `.None` if Windows refuses the hooks. Without them there is no takeover, so there is no shell.
+pub fn Shell.new() -> Option<Shell> needs { Win32 } {
+    let _ = Win32.dpi_context(-4)
+    let hooks = Hooks.install()
+    if !hooks.live() {
+        hooks.remove()
+        return .None
+    }
+    .Some(Shell {
+        session: blood_rain.Session.new(), hooks, hand: Hand.new(), act: 0, window: 0, steps: Vec.new(), next: 0, ready_at: 0, focus_since: 0,
+        holding: false, home: blood_rain.Spot { x: 0, y: 0 }, moved: 0, moved_at: 0, esc_down: false, esc_at: 0, ours: 0, blind: false,
+        panel: 0, edit: 0, mail: Vec.new(), pressed_at: 0,
+    })
+}
+
+pub fn Shell.close(mut s: Shell) needs { Win32 } {
+    s.halt()
+    s.hooks.remove()
+}
+
+/// Gives the controller an event. Input is carried out here. Everything but `Halt` also goes to `out`:
+/// an `Act` there means it has begun, so that the caller can write down what was done.
+pub fn Shell.tell(mut s: Shell, move e: blood_rain.Event, mut out: Vec<blood_rain.Effect>) needs { Win32 } {
+    let effects: Vec<blood_rain.Effect> = Vec.new()
+    s.session.handle(Win32.ticks(), move e, mut effects)
+    for x in move effects {
+        match move x {
+            .Halt => s.halt()
+            .Act { act, line, place, from, to, order } => {
+                s.act = act
+                s.window = place.window
+                s.next = 0
+                s.ready_at = 0
+                s.focus_since = 0
+                // An unknown key leaves no steps, which `turn` reports as a failed action.
+                s.steps = blood_rain.steps_for(line.op, from, to, place.control) ?? Vec.new()
+                out.push(.Act { act, line: move line, place, from, to, order })
+            }
+            other => out.push(move other)
+        }
+    }
+}
+
+/// One pass: first the person, then the clock, then at most one piece of input.
+/// Waits until there is something to do, but never longer than `max_wait` ms.
+pub fn Shell.turn(mut s: Shell, max_wait: u64, mut out: Vec<blood_rain.Effect>) needs { Win32 } {
+    s.listen(mut out)
+    let now = Win32.ticks()
+    if s.session.due() is .Some(t) {
+        if now >= t { s.tell(.Tick, mut out) }
+    }
+    if s.act != 0 && now >= s.ready_at { s.advance(now, mut out) }
+    let until = now + max_wait
+    if s.act != 0 { until = std.num.min(until, s.ready_at) }
+    if s.session.due() is .Some(t) { until = std.num.min(until, t) }
+    let after = Win32.ticks()
+    if until > after { let _ = Win32.wait(0, 0, 0, (until - after).to_u32(), 0x04FF) }
+}
+
+/// Empties the message queue. The hooks run inside `peek`, so after this no takeover is pending.
+priv fn Shell.listen(mut s: Shell, mut out: Vec<blood_rain.Effect>) needs { Win32 } {
+    let m = Msg { hwnd: 0, message: 0, pad: 0, wparam: 0, lparam: 0, time: 0, x: 0, y: 0, pad2: 0 }
+    while Win32.peek(mut m, 0, 0, 0, 1) != 0 {
+        if s.for_overlay(m) { s.mail.push(m); continue }
+        if m.hwnd != 0 || m.message != SAW {
+            let _ = Win32.translate(m)
+            let _ = Win32.dispatch(m)
+            continue
+        }
+        let now = Win32.ticks()
+        if m.wparam == SAW_OURS { s.ours += 1 }
+        // While a card is up nothing is being sent, so only a press outside it takes over.
+        let asking = s.session.hands == .Asking
+        if m.wparam == SAW_PRESS && !s.on_overlay(m.lparam, asking) {
+            s.pressed_at = now
+            s.tell(.Touch, mut out)
+        }
+        if m.wparam == SAW_ESC_UP { s.esc_down = false }
+        if m.wparam == SAW_MOVE && !asking {
+            // A desk bump is not a takeover. A real push is.
+            if now > s.moved_at + NUDGE_MS { s.moved = 0 }
+            s.moved_at = now
+            s.moved += m.lparam
+            if s.moved >= NUDGE { s.tell(.Touch, mut out) }
+        }
+        if m.wparam == SAW_ESC && !s.esc_down {
+            s.esc_down = true
+            let twice = s.esc_at != 0 && now <= s.esc_at + DOUBLE_ESC_MS
+            s.esc_at = now
+            s.pressed_at = now
+            // One Esc is also the No of a card.
+            if twice { s.tell(.Quiet, mut out) } else if !asking { s.tell(.Touch, mut out) }
+        }
+    }
+}
+
+/// Hotkeys, clicks on the panel, and the few keys that mean something in the box.
+priv fn Shell.for_overlay(s: Shell, m: Msg) -> bool needs { Win32 } {
+    if s.panel == 0 { return false }
+    if m.hwnd == 0 { return m.message == 0x312 }
+    if m.hwnd == s.panel { return m.message == 0x202 }
+    m.hwnd == s.edit && m.message == 0x100 && (m.wparam == 13 || m.wparam == 27 || ((m.wparam == 84 || m.wparam == 81) && Win32.key_state(17) < 0))
+}
+
+/// `key` is the key that went down, or 0 for a mouse button.
+priv fn Shell.on_overlay(s: Shell, key: u64, asking: bool) -> bool needs { Win32 } {
+    if s.panel == 0 { return false }
+    if key == 0 {
+        let at = Point { x: 0, y: 0 }
+        let _ = Win32.cursor(mut at)
+        return same_program(s.panel, root_at(blood_rain.Spot { x: at.x, y: at.y }))
+    }
+    // Tab is the yes of a card.
+    asking && key == 9
+}
+
+priv fn Shell.advance(mut s: Shell, now: u64, mut out: Vec<blood_rain.Effect>) needs { Win32 } {
+    // The person may be holding a key or button from before we started.
+    if s.next == 0 && person_holds() { s.tell(.Touch, mut out); return }
+    if s.blind { s.tell(.Off, mut out); return }
+    if s.steps.is_empty() { s.report(false, mut out); return }
+    let batch: Vec<Input> = Vec.new()
+    let target: u64 = 0
+    match s.steps[s.next] {
+        .Wait { ms } => { s.ready_at = now + ms }
+        .Focus { at } => {
+            if Win32.foreground() != root_at(at) {
+                if s.focus_since == 0 { s.focus_since = now }
+                if now > s.focus_since + FOCUS_MS { s.report(false, mut out) } else { s.ready_at = now + 5 }
+                return
+            }
+            s.focus_since = 0
+        }
+        .Raise { window } => {
+            if Win32.foreground() != window {
+                if s.focus_since == 0 { s.focus_since = now; Win32.switch_to(window, 1) }
+                if now > s.focus_since + FOCUS_MS { s.report(false, mut out) } else { s.ready_at = now + 5 }
+                return
+            }
+            s.focus_since = 0
+        }
+        .Front => if Win32.foreground() != s.window { s.report(false, mut out); return }
+        .Click { at, right, times } => {
+            target = root_at(at)
+            s.home = pointer()
+            for _ in 0..times {
+                batch.push(Input.at(at, if right { RIGHT_DOWN } else { LEFT_DOWN }, 0))
+                batch.push(Input.at(at, if right { RIGHT_UP } else { LEFT_UP }, 0))
+            }
+        }
+        .Press { at } => {
+            target = root_at(at)
+            s.home = pointer()
+            batch.push(Input.at(at, LEFT_DOWN, 0))
+            s.holding = true
+        }
+        .Move { at } => batch.push(Input.jump(at))
+        .Lift => {
+            batch.push(Input.mouse(LEFT_UP, 0))
+            s.holding = false
+        }
+        .Wheel { at, dy } => {
+            target = root_at(at)
+            s.home = pointer()
+            batch.push(Input.at(at, WHEEL, dy))
+        }
+        .Text { chars } => {
+            target = Win32.foreground()
+            for ch in chars { push_char(mut batch, ch) }
+        }
+        .Keys { codes } => {
+            target = Win32.foreground()
+            for code in codes { batch.push(Input.key(code, false)) }
+            for i in 0..codes.len() { batch.push(Input.key(codes[codes.len() - 1 - i], true)) }
+        }
+    }
+    // Another app may have popped up over the spot since the screen was read.
+    let covered = s.steps[s.next] is .Click { .. } | .Press { .. } | .Wheel { .. } && !same_app(s.window, target)
+    if target != 0 && (covered || !can_reach(target)) {
+        s.holding = false
+        s.report(false, mut out)
+        return
+    }
+    // A move can land where the pointer already is, and then no hook has to fire.
+    let provable = !(s.steps[s.next] is .Move { .. })
+    let back = s.steps[s.next] is .Click { .. } | .Lift | .Wheel { .. }
+    if !batch.is_empty() && !s.send(batch, provable, back, mut out) { return }
+    s.next += 1
+    if s.next == s.steps.len() { s.report(true, mut out) }
+}
+
+/// Sends one piece. Our hooks see it before this returns, which proves they still work.
+priv fn Shell.send(mut s: Shell, batch: Vec<Input>, provable: bool, back: bool, mut out: Vec<blood_rain.Effect>) -> bool needs { Win32 } {
+    s.ours = 0
+    let act = s.act
+    let sent: u32 = 0
+    // Keys go in one batch, so that nothing the person types gets in between.
+    if batch[0].kind == 0 { sent = s.hand.send(batch) } else { sent = Win32.send_input(batch.len().to_u32(), batch, 40) }
+    s.listen(mut out)
+    // The person took over while we listened. The controller has already halted us.
+    if s.act != act { return false }
+    // At once, so that for the person their pointer never moved.
+    if back { let _ = Win32.put_cursor(s.home.x, s.home.y) }
+    if sent.to_u64() == batch.len() && (s.ours > 0 || !provable) { return true }
+    s.blind = s.ours == 0
+    if s.blind { s.tell(.Off, mut out) } else { s.report(false, mut out) }
+    false
+}
+
+priv fn Shell.report(mut s: Shell, ok: bool, mut out: Vec<blood_rain.Effect>) needs { Win32 } {
+    let act = s.act
+    s.halt()
+    s.tell(.Did { act, ok }, mut out)
+}
+
+priv fn Shell.halt(mut s: Shell) needs { Win32 } {
+    s.act = 0
+    s.steps.clear()
+    if s.holding {
+        s.holding = false
+        let _ = Win32.send_input(1, [Input.mouse(LEFT_UP, 0)], 40)
+    }
+}
+
+priv fn pointer() -> blood_rain.Spot needs { Win32 } {
+    let at = Point { x: 0, y: 0 }
+    let _ = Win32.cursor(mut at)
+    blood_rain.Spot { x: at.x, y: at.y }
+}
+
+priv fn person_holds() -> bool needs { Win32 } {
+    // Mouse buttons, then shift, ctrl, alt and both windows keys.
+    let codes: [i32; 9] = [1, 2, 4, 5, 6, 16, 17, 18, 91]
+    for code in codes {
+        if Win32.key_state(code) < 0 { return true }
+    }
+    Win32.key_state(92) < 0
+}
+
+priv fn push_char(mut batch: Vec<Input>, ch: u32) {
+    // Shift+enter is a new line everywhere, while a plain enter would send the message in a chat.
+    if ch == 10 { for k in [Input.key(16, false), Input.key(13, false), Input.key(13, true), Input.key(16, true)] { batch.push(k) }; return }
+    if ch == 9 { batch.push(Input.key(9, false)); batch.push(Input.key(9, true)); return }
+    if ch >= 0x10000 {
+        let v = ch - 0x10000
+        push_unit(mut batch, 0xD800 + (v >> 10))
+        push_unit(mut batch, 0xDC00 + (v & 0x3FF))
+    } else { push_unit(mut batch, ch) }
+}
+
+priv fn push_unit(mut batch: Vec<Input>, unit: u32) {
+    batch.push(Input.unit(unit, false))
+    batch.push(Input.unit(unit, true))
+}

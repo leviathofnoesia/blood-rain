@@ -1,0 +1,61 @@
+/// Plays a WAV file (16,000 samples a second, one channel) to the real ears at the speed of speech, and
+/// prints what they write down and when. The microphone is never opened.
+namespace blood_rain.ears
+
+fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    provide { std.Unsafe } { provide { std.tasks.PoolTasks, blood_rain.win.Win32, blood_rain.win.Http } { run() } }
+}
+
+fn play(sound: Vec<i16>, clips: std.sync.Channel<blood_rain.Clip>, guesses: std.sync.Channel<blood_rain.Clip>, start: u64, step: u64) needs { blood_rain.win.Win32 } {
+    let voice = blood_rain.Voice.every(step)
+    let at: u64 = 0
+    while at < sound.len() {
+        let end = std.num.min(at + 160, sound.len())
+        let due = start + end / 16
+        while blood_rain.win.Win32.ticks() < due { blood_rain.win.Win32.sleep(5) }
+        for c in voice.hear(sound.slice(at, end)) { let _ = if c.last { clips.send(c.clone()) } else { guesses.send(c.clone()) } }
+        at = end
+    }
+    std.sync.Channel.close(clips)
+    std.sync.Channel.close(guesses)
+}
+
+fn run() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.tasks.Tasks, blood_rain.win.Win32, blood_rain.win.Http } {
+    let bytes = std.sys.Fs.read(std.sys.Env.arg(0) ?? "") catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("no such file"); return 2 } }
+    let sound: Vec<i16> = Vec.new()
+    let i: u64 = 44
+    while i + 1 < bytes.len() {
+        let v = bytes[i].to_i32() + bytes[i + 1].to_i32() * 256
+        sound.push((if v > 32767 { v - 65536 } else { v }).to_i16())
+        i += 2
+    }
+    let m = blood_rain.win.Model.at(std.sys.Env.var("BLOOD_RAIN_EARS_URL") ?? "", std.sys.Env.var("BLOOD_RAIN_EARS_KEY") ?? "", std.sys.Env.var("BLOOD_RAIN_EARS_MODEL") ?? "whisper")
+    m.route = if blood_rain.win.is_along(m) { "" } else { "/audio/transcriptions" }
+    m.patience_ms = 15000
+    let clips: std.sync.Channel<blood_rain.Clip> = std.sync.Channel.unbounded()
+    let guesses: std.sync.Channel<blood_rain.Clip> = std.sync.Channel.unbounded()
+    let said: std.sync.Channel<blood_rain.win.Said> = std.sync.Channel.unbounded()
+    let home = blood_rain.win.Win32.thread_id()
+    let start = blood_rain.win.Win32.ticks() + 300
+    let give_up = start + sound.len() / 16 + 3000
+    let along = blood_rain.win.is_along(m)
+    scope {
+        let playing = fork { if along { play(sound, clips, clips, start, blood_rain.ALONG) } else { play(sound, clips, guesses, start, blood_rain.GUESS) } }
+        let writing = fork { if along { blood_rain.win.write_along(m, clips, said, home) } else { blood_rain.win.write_down(m, clips, said, home) } }
+        let guessing = fork { if !along { blood_rain.win.write_down(m, guesses, said, home) } }
+        while blood_rain.win.Win32.ticks() < give_up {
+            while said.try_recv() is .Ok(s) {
+                let at = blood_rain.win.Win32.ticks() - start
+                std.sys.Stdio.eprintln("$at ${s.id} ${if s.early { "..." } else { "END" }} ${s.text}${s.trouble}")
+            }
+            blood_rain.win.Win32.sleep(5)
+        }
+        std.tasks.Task.join_ok(move playing)
+        std.tasks.Task.join_ok(move writing)
+        std.tasks.Task.join_ok(move guessing)
+    }
+    std.sync.Channel.release(move clips)
+    std.sync.Channel.release(move guesses)
+    std.sync.Channel.release(move said)
+    0
+}

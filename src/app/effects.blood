@@ -1,0 +1,102 @@
+/// What the desk does with each effect of the session.
+namespace blood_rain.app
+
+fn Desk.carry_out(mut d: Desk, move e: blood_rain.Effect, w: Wires, flags: Flags, parts: std.sync.Channel<blood_rain.win.KitAsk>) needs { std.sys.Stdio, Paper } {
+    match move e {
+        .Look { moves, acted } => w.eyes.look(moves, acted)
+        .Watch { seeks } => w.eyes.watch_for(move seeks)
+        .Think { request, why } => d.think(request, why, w, flags)
+        .Judge { order, state } => if d.sight is .Some(s) { let _ = w.questions.send(blood_rain.win.Glimpse { order, state, picture: s.picture.clone() }) }
+        .Cancel { .. } => flags.wanted.store(0, .Release)
+        .Act { line, from, to, order, .. } => {
+            if !(line.op is .Key { .. } | .Switch { .. }) { d.overlay.arrow.go(if line.op is .Drag { .. } { to } else { from }) }
+            if order == 0 { d.did(line) }
+        }
+        .Tell { line, around } => {
+            // An order's own texts would only fill the story.
+            if line.n != 0 { let words = d.in_words(line); say("> $words"); d.story.add("You: $words") }
+            d.show(parts, line, around)
+        }
+        .Show { card, line, at, .. } => { d.overlay.ask(card, capital(line.in_words(.None)), at); say("? ${line.in_words(.None)}") }
+        .Hide => d.overlay.drop_card()
+        .Halt => ()
+        .Note { text } => d.note(text)
+        .Rest { text } => {
+            say(if text.is_empty() { "Done" } else { text })
+            if text == "Stopped" { d.overlay.erase(""); d.kit.drop(parts, ""); d.overlay.arrow.hide() } else if !text.is_empty() { d.overlay.say(text) }
+        }
+    }
+}
+
+/// The line with its places in pixels of the picture, as the models know them.
+priv fn Desk.in_words(d: Desk, line: blood_rain.Line) -> str { line.in_words(if d.sight is .Some(s) { .Some(s.view) } else { .None }) }
+
+fn Desk.note(mut d: Desk, text: str) needs { std.sys.Stdio } {
+    say("# $text")
+    d.story.add("Note: $text")
+}
+
+/// Remembers a step of a plan that has begun.
+priv fn Desk.did(mut d: Desk, line: blood_rain.Line) needs { std.sys.Stdio } {
+    d.quick.ran(line)
+    if line.op is .Type { text, .. } { if line.at is .Named { name } { d.typed = .Some((name.clone(), text.clone())) } }
+    d.story.add("You: ${d.in_words(line)}")
+    say("  ${line.in_words(.None)}")
+}
+
+/// Sends the thinker the newest screen and the story.
+priv fn Desk.think(mut d: Desk, request: u64, why: blood_rain.Why, w: Wires, flags: Flags) {
+    let .Some(now) = d.sight else { return }
+    flags.wanted.store(request, .Release)
+    let _ = w.jobs.send(.Think { job: blood_rain.win.Job {
+        request
+        question: d.quick.ask(d.words, d.story, now.screen, why)
+        story: d.story.prompt(d.shell.session, now.screen, now.view, why, "${d.overlay.list_drawn(now.view)}${d.kit.list()}")
+        picture: now.picture.clone()
+        desk: now.desk.clone()
+        view: now.view
+        counts: blood_rain.win.needs_count(d.words, d.story)
+        first: why == .Words
+    } })
+    d.sight = .Some(blood_rain.win.Sight { desk: Vec.new(), ..now.clone() })
+}
+
+/// Shows what a line says. A ring goes around its control, or around its spot.
+priv fn Desk.show(mut d: Desk, parts: std.sync.Channel<blood_rain.win.KitAsk>, line: blood_rain.Line, around: Option<blood_rain.Control>) needs { Paper } {
+    match line.op {
+        .Say { text } => d.overlay.say(text.replace("{time}", time_of_day()))
+        .Erase { id } => { d.overlay.erase(id); d.kit.drop(parts, id) }
+        .Part { part } => d.kit.put(parts, part)
+        .Draw { mark } => {
+            let m = mark.clone()
+            m.text = m.text.replace("{time}", time_of_day())
+            if around is .Some(c) {
+                m.points = if m.shape == "text" { [blood_rain.Spot { x: c.x, y: c.y + c.h + 6 }] } else { [blood_rain.Spot { x: c.x - 8, y: c.y - 8 }, blood_rain.Spot { x: c.x + c.w + 8, y: c.y + c.h + 8 }] }
+            } else if m.shape == "ring" && m.points.len() == 1 {
+                let p = m.points[0]
+                m.points = [blood_rain.Spot { x: p.x - 28, y: p.y - 28 }, blood_rain.Spot { x: p.x + 28, y: p.y + 28 }]
+            }
+            if !m.points.is_empty() { d.overlay.draw_mark(move m) }
+        }
+        _ => ()
+    }
+}
+
+/// What the small label says.
+fn state_of(c: blood_rain.Session, ears: bool) -> str {
+    if c.hands == .Yours { return "You have the mouse" }
+    if c.hands == .Asking { return "Waiting for your yes" }
+    if c.is_busy() { return if c.hands == .Acting { "Working" } else { "Thinking" } }
+    if !c.orders.is_empty() { return capital(c.orders[c.orders.len() - 1].order.name) }
+    if ears { "Listening" } else { "Ready" }
+}
+
+priv fn time_of_day() -> str needs { blood_rain.win.Win32 } {
+    let t: [u16; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    blood_rain.win.Win32.clock(mut t)
+    "${two(t[4])}:${two(t[5])}:${two(t[6])}"
+}
+
+priv fn two(n: u16) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+priv fn capital(text: str) -> str { if text.is_empty() { "" } else { "${std.text.upper(text[0..1])}${text[1..text.len()]}" } }

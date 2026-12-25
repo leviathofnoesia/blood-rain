@@ -1,0 +1,34 @@
+Package {
+    name: "blood_rain"
+    version: "0.2.0"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "blood_rain_hook_mouse", "blood_rain_hook_keys", "blood_rain_hand", "CreateThread", "GetMessageW",
+            "SendInput", "SetWindowsHookExW", "UnhookWindowsHookEx", "CallNextHookEx",
+            "PeekMessageW", "PostThreadMessageW", "TranslateMessage", "DispatchMessageW", "MsgWaitForMultipleObjects",
+            "GetModuleHandleW", "GetCurrentThreadId", "GetLocalTime", "GetSystemMetrics", "GetCursorPos", "SetCursorPos",
+            "GetAsyncKeyState", "WindowFromPoint", "GetAncestor", "GetForegroundWindow", "GetWindowThreadProcessId",
+            "SetProcessDpiAwarenessContext", "OpenProcess", "OpenProcessToken", "CloseHandle",
+            "GetWindowTextW", "GetClassNameW", "Sleep", "ExitProcess",
+            "CreateCompatibleDC", "DeleteDC", "SelectObject", "DeleteObject",
+            "SwitchToThisWindow", "GetWindowLongPtrW", "CreateDXGIFactory1", "D3D11CreateDevice", "RtlMoveMemory", "GetWindow", "GetTopWindow", "IsWindowVisible", "DwmGetWindowAttribute",
+            "@indirect", "CoInitializeEx", "CoUninitialize", "CoCreateInstance", "SysFreeString", "VariantClear",
+            "CreateDIBSection", "UpdateLayeredWindow", "SetWindowPos", "SetWindowLongPtrW", "SetWindowDisplayAffinity", "CreateFontW",
+            "RegisterHotKey", "UnregisterHotKey", "MonitorFromWindow", "MonitorFromPoint", "GetMonitorInfoW", "GetDpiForWindow",
+            "CreateWindowExW", "DestroyWindow", "SendMessageW", "SetForegroundWindow", "ShowWindow",
+            "GetConsoleProcessList", "FreeConsole", "MessageBoxW",
+            "WinHttpOpen", "WinHttpConnect", "WinHttpOpenRequest", "WinHttpSetTimeouts", "WinHttpSetOption", "WinHttpSendRequest",
+            "WinHttpReceiveResponse", "WinHttpQueryHeaders", "WinHttpReadData", "WinHttpCloseHandle", "WinHttpWebSocketCompleteUpgrade", "WinHttpWebSocketSend", "WinHttpWebSocketReceive", "GetLastError",
+            "WSAStartup", "socket", "setsockopt", "connect", "send", "recv", "closesocket", "WSAGetLastError", "WSAIoctl",
+            "CreateProcessW", "WaitForSingleObject", "CreateJobObjectW", "SetInformationJobObject", "AssignProcessToJobObject",
+            // Used only by test/hands.blood, which opens its own window.
+            "GetWindowRect", "GetLastInputInfo", "FindWindowW", "QueryPerformanceCounter", "QueryPerformanceFrequency",
+        ]
+        windows: Link { libs: ["user32", "advapi32", "gdi32", "dwmapi", "ole32", "oleaut32", "winhttp", "ws2_32", "dxgi", "d3d11"] }
+    }
+}

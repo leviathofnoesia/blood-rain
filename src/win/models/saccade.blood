@@ -1,0 +1,64 @@
+/// Saccade, the engine for a fast model on this PC. It is a program of its own next to this one, and it ends when this one does.
+namespace blood_rain.win
+
+pub const SACCADE: str = "http://127.0.0.1:8011/v1"
+
+/// The model needs 8 to 18 seconds to load from a fast disk.
+priv const LOAD_MS: u64 = 180000
+
+priv const HIDDEN: u32 = 0x08000000
+priv const MISSING: str = "saccade.exe is not in the folder of Blood Rain."
+
+pub shareable extern service Programs {
+    fn start(@ptr file: [u16], @ptr mut line: [u16], process: u64, thread: u64, inherit: i32, flags: u32, env: u64, folder: u64, @ptr looks: [u64], @ptr mut out: [u64]) -> i32 = "CreateProcessW";
+    fn wait(h: u64, ms: u32) -> u32 = "WaitForSingleObject";
+    fn job(security: u64, name: u64) -> u64 = "CreateJobObjectW";
+    fn limit(job: u64, kind: i32, @ptr about: [u64], size: u32) -> i32 = "SetInformationJobObject";
+    fn join(job: u64, process: u64) -> i32 = "AssignProcessToJobObject";
+}
+
+/// `saccade.exe` in our own folder.
+priv fn saccade_file() -> str needs { std.sys.Process } {
+    let us = std.sys.Process.self_path() catch { std.sys.IoError { .. } => "" }
+    let end = us.len()
+    while end > 0 && std.bytes.of_str(us)[end - 1] != 92 && std.bytes.of_str(us)[end - 1] != 47 { end -= 1 }
+    "${us[0..end]}saccade.exe"
+}
+
+/// Downloads the model into `home` if it is not there yet, which the terminal shows. Gives what went wrong, or "".
+pub fn get_saccade(home: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    if std.sys.Fs.exists("$home/model.safetensors") catch { std.sys.IoError { .. } => false } { return "" }
+    let cmd = std.sys.Command { stdout: .Inherit, stderr: .Inherit, ..std.sys.command(saccade_file()) }
+    std.sys.arg(mut cmd, "fetch")
+    let _ = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { .. } => return MISSING
+        std.sys.Nonzero { .. } => return "Saccade could not get its model. Start \"saccade.exe fetch\" in a terminal to see why."
+    }
+    ""
+}
+
+/// Starts Saccade and waits until it answers, or uses one that already does. Gives what went wrong, or "".
+pub fn start_saccade(m: Model) -> str needs { std.sys.Process, Programs, Win32, Sockets } {
+    let .Some(near) = Near.new(m) else { return "" }
+    if near.answers() { return "" }
+    let line = std.sys.utf8_to_utf16_nul("saccade")
+    let looks: [u64; 13] = [0; 13]
+    looks[0] = 104
+    let out: [u64; 3] = [0; 3]
+    if Programs.start(std.sys.utf8_to_utf16_nul(saccade_file()), mut line, 0, 0, 0, HIDDEN, 0, 0, looks, mut out) == 0 { return MISSING }
+    let program = out[0]
+    // Windows ends the programs of a job when the last handle to it is gone, so also when we crash. That is why it stays open.
+    let job = Programs.job(0, 0)
+    let about: [u64; 18] = [0; 18]
+    about[2] = 0x2000
+    let _ = Programs.limit(job, 9, about, 144)
+    let _ = Programs.join(job, program)
+    let give_up = Win32.ticks() + LOAD_MS
+    let gone = false
+    while !gone && Win32.ticks() < give_up {
+        if near.answers() { return "" }
+        gone = Programs.wait(program, 50) == 0
+    }
+    if !gone { let _ = Win32.close(job) }
+    "Saccade did not start. Start \"saccade.exe\" in a terminal to see why."
+}

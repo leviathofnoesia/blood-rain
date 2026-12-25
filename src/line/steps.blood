@@ -1,0 +1,109 @@
+/// Turns one action into small pieces of input. Between any two pieces the person can take over.
+namespace blood_rain
+
+pub enum Step {
+    /// Move, press and release as one piece, so a takeover never lands in the middle.
+    Click { at: Spot, right: bool, times: u64 }
+    Press { at: Spot }
+    Move { at: Spot }
+    Lift
+    Wait { ms: u64 }
+    /// Pass only once the window under `at` has the keyboard.
+    Focus { at: Spot }
+    /// Pass only while the window the plan was made for still has the keyboard.
+    Front
+    Text { chars: Vec<u32> }
+    /// Pressed in order, released in reverse, as one piece.
+    Keys { codes: Vec<u32> }
+    Wheel { at: Spot, dy: i32 }
+    /// Pass once this window is in front.
+    Raise { window: u64 }
+}
+
+priv const TEXT_CHUNK: u64 = 8
+priv const DRAG_MOVES: i32 = 12
+
+/// `control` is the one the action lands on. `.None` if the action names a key that does not exist.
+pub fn steps_for(op: Op, from: Spot, to: Spot, control: u64) -> Option<Vec<Step>> {
+    let out: Vec<Step> = Vec.new()
+    match op {
+        .Click => out.push(.Click { at: from, right: false, times: 1 })
+        .DoubleClick => out.push(.Click { at: from, right: false, times: 2 })
+        .RightClick => out.push(.Click { at: from, right: true, times: 1 })
+        .Drag { .. } => {
+            out.push(.Press { at: from })
+            for i in 1..=DRAG_MOVES {
+                out.push(.Wait { ms: 10 })
+                out.push(.Move { at: Spot { x: from.x + (to.x - from.x) * i / DRAG_MOVES, y: from.y + (to.y - from.y) * i / DRAG_MOVES } })
+            }
+            out.push(.Wait { ms: 30 })
+            out.push(.Lift)
+        }
+        .Type { text, replace } => {
+            out.push(.Click { at: from, right: false, times: 1 })
+            if replace {
+                out.push(.Focus { at: from })
+                out.push(.Keys { codes: key_codes("ctrl+a")? })
+                if text.is_empty() { out.push(.Keys { codes: key_codes("delete")? }) }
+            }
+            let chunk: Vec<u32> = Vec.new()
+            for c in text.chars() {
+                let ch: u32 = c
+                if ch == 13 { continue }
+                chunk.push(ch)
+                if chunk.len() == TEXT_CHUNK {
+                    out.push(.Focus { at: from })
+                    out.push(.Text { chars: std.mem.take(mut chunk) })
+                }
+            }
+            if !chunk.is_empty() {
+                out.push(.Focus { at: from })
+                out.push(.Text { chars: move chunk })
+            }
+        }
+        .Key { chord } => {
+            let .Some(codes) = key_codes(chord) else { return .None }
+            out.push(.Front)
+            out.push(.Keys { codes: move codes })
+        }
+        .Switch { .. } => out.push(.Raise { window: control })
+        .Say { .. } | .Draw { .. } | .Part { .. } | .Erase { .. } | .Order { .. } | .EndOrder { .. } => return .None
+        .Scroll { dy } => out.push(.Wheel { at: from, dy })
+    }
+    .Some(move out)
+}
+
+/// Windows key codes for a chord such as "ctrl+shift+s".
+pub fn key_codes(chord: str) -> Option<Vec<u32>> {
+    let out: Vec<u32> = Vec.new()
+    for part in std.text.lower(chord).split("+") {
+        let .Some(code) = key_code(part) else { return .None }
+        out.push(code)
+    }
+    if out.is_empty() { .None } else { .Some(move out) }
+}
+
+priv fn key_code(name: str) -> Option<u32> {
+    if name.len() == 1 {
+        let b = name.byte(0)
+        if b >= 97 && b <= 122 { return .Some(b.to_u32() - 32) }
+        if b >= 48 && b <= 57 { return .Some(b.to_u32()) }
+        return .None
+    }
+    let names = [
+        "ctrl", "shift", "alt", "win", "enter", "tab", "esc", "space", "backspace", "delete", "insert",
+        "left", "up", "right", "down", "home", "end", "pageup", "pagedown",
+    ]
+    let codes: [u32; 19] = [17, 16, 18, 91, 13, 9, 27, 32, 8, 46, 45, 37, 38, 39, 40, 36, 35, 33, 34]
+    for i in 0..19u64 {
+        if names[i] == name { return .Some(codes[i]) }
+    }
+    if name.starts_with("f") {
+        let n = std.num.parse_u64(name[1..name.len()]) ?? 0
+        if n >= 1 && n <= 24 { return .Some(111 + n.to_u32()) }
+    }
+    .None
+}
+
+/// Keys Windows expects to be marked as extended, or some apps read them as the number pad.
+pub fn is_extended(code: u32) -> bool { (code >= 33 && code <= 40) || code == 45 || code == 46 || code == 91 }

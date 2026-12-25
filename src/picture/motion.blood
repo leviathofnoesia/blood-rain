@@ -1,0 +1,129 @@
+/// Decides what changed on the screen, tile by tile, so a spinner in one corner does not make the
+/// whole screen look new.
+namespace blood_rain
+
+/// 32-bit pixels, row by row from the top.
+pub struct Picture { x: i32, y: i32, w: u64, h: u64, pixels: Vec<u32> }
+
+priv const TILE: u64 = 32
+/// A tile that changed in this many of the last 16 pictures is always moving.
+priv const RESTLESS: u64 = 8
+/// A blinking text cursor is thinner than this.
+priv const CARET_W: u64 = 4
+
+/// A mark per tile. Two grids with the same mark saw the same pixels there. 0 matches nothing.
+pub struct Grid { x: i32, y: i32, across: u64, marks: Vec<u64> }
+
+pub fn Grid.none() -> Grid { Grid { x: 0, y: 0, across: 0, marks: Vec.new() } }
+
+/// True if the pixels around a spot are the same on both screens.
+pub fn Grid.same_around(a: Grid, b: Grid, x: i32, y: i32) -> bool {
+    if a.across == 0 || a.x != b.x || a.y != b.y || a.across != b.across || a.marks.len() != b.marks.len() || x < a.x || y < a.y { return false }
+    let (col, row) = ((x.to_i64() - a.x.to_i64()).to_u64() / TILE, (y.to_i64() - a.y.to_i64()).to_u64() / TILE)
+    let down = a.marks.len() / a.across
+    if col >= a.across || row >= down { return false }
+    for r in std.num.max(row, 1) - 1..std.num.min(row + 2, down) {
+        for c in std.num.max(col, 1) - 1..std.num.min(col + 2, a.across) {
+            let i = r * a.across + c
+            // The spot's own tile must also be one that holds still.
+            if a.marks[i] != b.marks[i] || (r == row && c == col && a.marks[i] == 0) { return false }
+        }
+    }
+    true
+}
+
+/// True if so much is different that it is another page.
+pub fn Grid.turned(a: Grid, b: Grid) -> bool {
+    if a.x != b.x || a.y != b.y || a.across != b.across || a.marks.len() != b.marks.len() { return true }
+    let n: u64 = 0
+    for i in 0..a.marks.len() { if a.marks[i] != b.marks[i] { n += 1 } }
+    n * 4 > a.marks.len()
+}
+
+/// `last` is the newest picture and `told` the last one reported. `print` counts the reports in
+/// which something changed that is not always moving.
+pub struct Motion { last: Option<Picture>, told: Option<Picture>, history: Vec<u16>, marks: Vec<u64>, print: u64, count: u64 }
+
+pub fn Motion.new() -> Motion { Motion { last: .None, told: .None, history: Vec.new(), marks: Vec.new(), print: 0, count: 0 } }
+
+/// Takes the next picture. True if nothing moved since the one before, except what always moves.
+pub fn Motion.saw(mut m: Motion, move p: Picture) -> bool {
+    let moved = changed(m.last, p)
+    let calm = if moved is .Some(tiles) {
+        for i in 0..tiles.len() { m.history[i] = ((m.history[i] & 0x7FFF) << 1) | (if tiles[i] { 1 } else { 0 }) }
+        !m.stirs(tiles)
+    } else {
+        m.history = Vec.filled(tiles_across(p) * tiles_down(p), 0)
+        false
+    }
+    m.last = .Some(move p)
+    calm
+}
+
+/// True if the newest picture is worth reporting.
+pub fn Motion.has_news(m: Motion) -> bool {
+    let .Some(p) = m.last else { return false }
+    if changed(m.told, p) is .Some(tiles) { m.stirs(tiles) } else { true }
+}
+
+/// Reports the newest picture.
+pub fn Motion.tell(mut m: Motion) -> (u64, Grid) {
+    let .Some(p) = m.last else { return (m.print, Grid.none()) }
+    m.count += 1
+    if changed(m.told, p) is .Some(tiles) {
+        if m.stirs(tiles) { m.print += 1 }
+        for i in 0..tiles.len() { if tiles[i] { m.marks[i] = m.count } }
+    } else {
+        m.print += 1
+        m.marks = Vec.filled(m.history.len(), m.count)
+    }
+    let marks = m.marks.clone()
+    for i in 0..marks.len() { if restless(m.history[i]) { marks[i] = 0 } }
+    let grid = Grid { x: p.x, y: p.y, across: tiles_across(p), marks: move marks }
+    m.told = .Some(p.clone())
+    (m.print, move grid)
+}
+
+priv fn Motion.stirs(m: Motion, tiles: Vec<bool>) -> bool {
+    for i in 0..tiles.len() { if tiles[i] && !restless(m.history[i]) { return true } }
+    false
+}
+
+priv fn restless(history: u16) -> bool {
+    let n: u64 = 0
+    for i in 0..16u16 { if (history >> i) & 1 == 1 { n += 1 } }
+    n >= RESTLESS
+}
+
+priv fn tiles_across(p: Picture) -> u64 { (p.w + TILE - 1) / TILE }
+
+priv fn tiles_down(p: Picture) -> u64 { (p.h + TILE - 1) / TILE }
+
+/// Which tiles differ, or `.None` if the pictures do not cover the same place.
+priv fn changed(old: Option<Picture>, b: Picture) -> Option<Vec<bool>> {
+    let .Some(a) = old else { return .None }
+    if a.x != b.x || a.y != b.y || a.w != b.w || a.h != b.h { return .None }
+    let across = tiles_across(a)
+    // Left and right edge of what differs in each tile.
+    let left: Vec<u64> = Vec.filled(across * tiles_down(a), TILE)
+    let right: Vec<u64> = Vec.filled(left.len(), 0)
+    let (all_a, all_b) = (a.pixels.view_of(), b.pixels.view_of())
+    for y in 0..a.h {
+        let from = y * a.w
+        if all_a[from..from + a.w] == all_b[from..from + a.w] { continue }
+        for c in 0..across {
+            let (s, e) = (from + c * TILE, from + std.num.min((c + 1) * TILE, a.w))
+            if all_a[s..e] == all_b[s..e] { continue }
+            let t = y / TILE * across + c
+            for i in s..e {
+                if all_a[i] != all_b[i] {
+                    left[t] = std.num.min(left[t], i - s)
+                    right[t] = std.num.max(right[t], i - s + 1)
+                }
+            }
+        }
+    }
+    let out: Vec<bool> = Vec.with_capacity(left.len())
+    for i in 0..left.len() { out.push(right[i] >= left[i] + CARET_W) }
+    .Some(move out)
+}

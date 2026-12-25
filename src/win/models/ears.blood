@@ -1,0 +1,131 @@
+/// Listens to the microphone and turns speech into words with any transcription server.
+/// The microphone is open only while `wanted` is 1.
+namespace blood_rain.win
+
+@repr(C) @derive(Copy) priv struct Sound { kind: u16, channels: u16, rate: u32, bytes: u32, block: u16, bits: u16, more: u16 }
+
+pub shareable extern service Mic {
+    @indirect fn device(fp: u64, this: u64, flow: i32, role: i32, mut out: u64) -> i32;
+    @indirect fn activate(fp: u64, this: u64, kind: Guid, context: u32, more: u64, mut out: u64) -> i32;
+    @indirect fn initialize(fp: u64, this: u64, share: i32, flags: u32, buffer: i64, period: i64, what: Sound, session: u64) -> i32;
+    @indirect fn service_of(fp: u64, this: u64, kind: Guid, mut out: u64) -> i32;
+    @indirect fn next_size(fp: u64, this: u64, mut out: u32) -> i32;
+    @indirect fn buffer(fp: u64, this: u64, mut data: u64, mut frames: u32, mut flags: u32, at: u64, time: u64) -> i32;
+    @indirect fn done(fp: u64, this: u64, frames: u32) -> i32;
+}
+
+/// `early` if the sentence may go on. `still` if the person has stopped for a moment, so that it may as well be all.
+/// `id` counts sentences. An early one without words says that a sentence has begun.
+pub struct Said { id: u64, text: str, early: bool, still: bool, trouble: str }
+
+priv struct Tap { device: u64, client: u64, feed: u64 }
+
+/// Opens the default microphone. Windows itself converts the sound to what we need.
+priv fn Tap.open() -> Option<Tap> needs { std.Unsafe, Com, Mic } {
+    let (all, device, client, feed) = (0u64, 0u64, 0u64, 0u64)
+    let _ = Com.make(Guid { a: 0xBCDE0395, b: 0xE52F, c: 0x467C, d: 0x2E69919257C43D8E }, 0, 23, Guid { a: 0xA95664D2, b: 0x9614, c: 0x4F35, d: 0xE61736B68DDE46A7 }, mut all)
+    if all != 0 { let _ = Mic.device(method(all, 4), all, 1, 0, mut device) }
+    release(all)
+    if device != 0 { let _ = Mic.activate(method(device, 3), device, Guid { a: 0x1CB9AD4C, b: 0xDBFA, c: 0x4C32, d: 0xB203A768F5C278B1 }, 23, 0, mut client) }
+    let what = Sound { kind: 1, channels: 1, rate: 16000, bytes: 32000, block: 2, bits: 16, more: 0 }
+    let ok = client != 0 && Mic.initialize(method(client, 3), client, 0, 0x88000000, 2000000, 0, what, 0) == 0
+    if ok { let _ = Mic.service_of(method(client, 14), client, Guid { a: 0xC8ADBD64, b: 0xE71E, c: 0x48A0, d: 0x17D35C395C18DEA4 }, mut feed) }
+    let t = Tap { device, client, feed }
+    if feed == 0 || Com.plain(method(client, 10), client) != 0 { t.close(); return .None }
+    .Some(t)
+}
+
+priv fn Tap.close(t: Tap) needs { std.Unsafe, Com } {
+    if t.feed != 0 { let _ = Com.plain(method(t.client, 11), t.client) }
+    for x in [t.feed, t.client, t.device] { release(x) }
+}
+
+/// All the sound since the last call. `.None` if the microphone is gone.
+priv fn Tap.take(t: Tap) -> Option<Vec<i16>> needs { std.Unsafe, Com, Mic } {
+    let out: Vec<i16> = Vec.new()
+    loop {
+        let n: u32 = 0
+        if Mic.next_size(method(t.feed, 5), t.feed, mut n) != 0 { return .None }
+        if n == 0 { return .Some(move out) }
+        let (data, frames, flags) = (0u64, 0u32, 0u32)
+        if Mic.buffer(method(t.feed, 3), t.feed, mut data, mut frames, mut flags, 0, 0) != 0 { return .None }
+        let from = std.ffi.Ptr.from_raw<i16>(data)
+        for i in 0..frames.to_u64() { out.push(if flags & 2 != 0 { 0 } else { from.read_at(i) }) }
+        let _ = Mic.done(method(t.feed, 4), t.feed, frames)
+    }
+}
+
+/// True if the server listens along while the person talks.
+pub fn is_along(m: Model) -> bool { m.url.starts_with("ws") }
+
+/// The listening thread. Runs until `clips` is closed. Gives a guess after each `step` frames of new sound.
+pub fn listen(step: u64, clips: std.sync.Channel<blood_rain.Clip>, guesses: std.sync.Channel<blood_rain.Clip>, said: std.sync.Channel<Said>, wanted: std.sync.Atomic<u64>, home: u32) needs { std.Unsafe, Win32, Com, Mic } {
+    let _ = Com.init(0, 0)
+    let voice = blood_rain.Voice.every(step)
+    let tap: Option<Tap> = .None
+    while !clips.is_closed() {
+        if wanted.load(.Acquire) == 0 {
+            if tap is .Some(t) { t.close(); tap = .None; voice = blood_rain.Voice { id: voice.id + 1, ..blood_rain.Voice.every(step) } }
+            Win32.sleep(50)
+            continue
+        }
+        if tap.is_none() {
+            tap = Tap.open()
+            if tap.is_none() {
+                wanted.store(0, .Release)
+                let _ = said.send(Said { id: 0, text: "", early: false, still: true, trouble: "I cannot open the microphone. Look at Settings, Privacy, Microphone." })
+                let _ = Win32.post(home, SAW, 0, 0)
+                continue
+            }
+        }
+        Win32.sleep(10)
+        let .Some(t) = tap else { continue }
+        let .Some(sound) = t.take() else { t.close(); tap = .None; Win32.sleep(300); continue }
+        for c in voice.hear(sound) { let _ = if c.last { clips.send(c.clone()) } else { guesses.send(c.clone()) } }
+    }
+    if tap is .Some(t) { t.close() }
+    Com.uninit()
+}
+
+/// Writes clips down with a server that takes whole recordings. Run one for whole sentences and one for guesses, so that a guess never delays an end.
+pub fn write_down(m: Model, clips: std.sync.Channel<blood_rain.Clip>, said: std.sync.Channel<Said>, home: u32) needs { Win32, Http } {
+    let .Some(wire) = Wire.open(m) else { return }
+    wire.warm()
+    loop {
+        let clip = clips.recv() catch { std.sync.ChannelClosed { .. } => break }
+        // An older guess is worth nothing once there is a newer one.
+        if !clip.last { while clips.try_recv() is .Ok(c) { clip = move c } }
+        let (text, trouble) = if clip.samples.is_empty() { ("", "") } else { transcribe(m, wire, clip.samples) }
+        if !blood_rain.is_words(text) { text = "" }
+        let _ = said.send(Said { id: clip.id, text: std.text.trim(text), early: !clip.last, still: clip.still, trouble: if clip.last { trouble } else { "" } })
+        let _ = Win32.post(home, SAW, 0, 0)
+    }
+    wire.close()
+}
+
+priv const EDGE_OF_PART: str = "----blood-rain-7d1f3a"
+
+/// The words, and what went wrong if anything did.
+pub fn transcribe(m: Model, wire: Wire, samples: Vec<i16>) -> (str, str) needs { Http } {
+    let body = std.bytes.Bytes.new()
+    for f in [("model", m.name.clone()), ("response_format", "json"), ("temperature", "0")] {
+        body.push_str("--$EDGE_OF_PART\r\nContent-Disposition: form-data; name=\"${f.0}\"\r\n\r\n${f.1}\r\n")
+    }
+    body.push_str("--$EDGE_OF_PART\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\n")
+    let n = (samples.len() * 2).to_u32()
+    body.push_str("RIFF"); number(mut body, n + 36, 4); body.push_str("WAVEfmt ")
+    for x in [(16u32, 4u32), (1, 2), (1, 2), (16000, 4), (32000, 4), (2, 2), (16, 2)] { number(mut body, x.0, x.1) }
+    body.push_str("data"); number(mut body, n, 4)
+    for s in samples { number(mut body, bits(s.to_i32()) & 0xFFFF, 2) }
+    body.push_str("\r\n--$EDGE_OF_PART--\r\n")
+    let (status, text) = match wire.ask(m, "multipart/form-data; boundary=$EDGE_OF_PART", body.view_of()) {
+        .Ok(x) => move x
+        .Err(e) => return ("", "The speech server $e.")
+    }
+    if status != 200 { return ("", "The speech server said $status.") }
+    let v = std.json.Value.parse(text) catch { std.json.Bad { .. } => return ("", "The speech server sent an answer I do not understand.") }
+    (if v.get_view("text") is .Some(t) { t.as_str() ?? "" } else { "" }, "")
+}
+
+/// Little end first.
+fn number(mut out: std.bytes.Bytes, n: u32, size: u32) { for i in 0..size { out.push_byte(((n >> (i * 8)) & 255).to_u8()) } }

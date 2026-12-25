@@ -1,0 +1,137 @@
+/// Draws smooth shapes on a see-through picture. A dot is 0xAARRGGBB, its colours already multiplied by how solid it is.
+/// Places are in dots, and a whole number is an edge between two of them.
+namespace blood_rain
+
+@derive(Copy) pub struct Edges { left: f32, top: f32, right: f32, bottom: f32 }
+
+@derive(Copy) pub struct Dot { x: f32, y: f32 }
+
+/// Puts a colour on one dot. `share` says how much of the dot it covers, up to 255.
+@inline pub fn Picture.tint(mut p: Picture, i: u64, share: u32, colour: u32) {
+    if share == 0 { return }
+    let solid = part(colour >> 24, share)
+    if solid == 255 { p.pixels[i] = colour; return }
+    let (old, left) = (p.pixels[i], 255 - solid)
+    let red = part((colour >> 16) & 255, solid) + part((old >> 16) & 255, left)
+    let green = part((colour >> 8) & 255, solid) + part((old >> 8) & 255, left)
+    let blue = part(colour & 255, solid) + part(old & 255, left)
+    p.pixels[i] = (solid + part(old >> 24, left)) << 24 | red << 16 | green << 8 | blue
+}
+
+/// Puts a colour on a stretch of dots that it covers whole.
+priv fn Picture.tint_all(mut p: Picture, from: u64, to: u64, colour: u32) {
+    let clear = Picture.blank(1, 1, 0)
+    clear.tint(0, 255, colour)
+    let plain = clear.pixels[0]
+    let solid = colour >> 24 == 255
+    for i in from..to { if solid || p.pixels[i] == 0 { p.pixels[i] = plain } else { p.tint(i, 255, colour) } }
+}
+
+/// `a` times `b`, where 255 is all of it.
+@inline priv fn part(a: u32, b: u32) -> u32 { (a * b + 127) / 255 }
+
+/// How much of a dot is covered if the edge of the shape is `far` away from its middle. Inside, `far` is below 0.
+@inline priv fn cover(far: f32) -> u32 { (std.num.clamp(0.5 - far, 0.0, 1.0) * 255.0 + 0.5).to_u32() }
+
+/// The rows or columns that a stretch touches, kept inside 0 to `most`.
+priv fn span(from: f32, to: f32, most: u64) -> (u64, u64) {
+    let whole = most.to_f32()
+    (std.num.clamp(from, 0.0, whole).to_u64(), std.num.clamp(to + 1.0, 0.0, whole).to_u64())
+}
+
+/// Fills a box with round corners.
+pub fn Picture.fill_box(mut p: Picture, r: Edges, corner: f32, colour: u32) { p.box(r, corner, colour, 0.0) }
+
+/// Draws only the edge of the box, `width` thick, half of it outside.
+pub fn Picture.edge_box(mut p: Picture, r: Edges, corner: f32, colour: u32, width: f32) { p.box(r, corner, colour, width) }
+
+/// A `width` of 0 fills it.
+priv fn Picture.box(mut p: Picture, r: Edges, corner: f32, colour: u32, width: f32) {
+    let (hw, hh) = ((r.right - r.left) / 2.0, (r.bottom - r.top) / 2.0)
+    let (cx, cy) = (r.left + hw, r.top + hh)
+    let round = std.num.min(corner, std.num.min(hw, hh))
+    let (x0, x1) = span(r.left - width, r.right + width, p.w)
+    let (y0, y1) = span(r.top - width, r.bottom + width, p.h)
+    let calm = round + width + 1.0
+    let (in0, in1) = span(r.left + calm, r.right - calm - 1.0, p.w)
+    for y in y0..y1 {
+        let dy = std.f32.abs(y.to_f32() + 0.5 - cy) - hh + round
+        // Dots here are far from every edge: nothing to draw in an outline, and full colour in a filled box.
+        let calm_row = dy - round < -width - 1.0 && in1 > in0
+        let x = x0
+        while x < x1 {
+            if calm_row && x == in0 {
+                if width == 0.0 { p.tint_all(y * p.w + in0, y * p.w + in1, colour) }
+                x = in1
+                continue
+            }
+            let dx = std.f32.abs(x.to_f32() + 0.5 - cx) - hw + round
+            let far = if dx > 0.0 && dy > 0.0 { std.f32.sqrt(dx * dx + dy * dy) - round } else { std.num.max(dx, dy) - round }
+            p.tint(y * p.w + x, cover(if width > 0.0 { std.f32.abs(far) - width / 2.0 } else { far }), colour)
+            x += 1
+        }
+    }
+}
+
+/// A line through all the points, with round ends and corners.
+pub fn Picture.line(mut p: Picture, points: Vec<Dot>, width: f32, colour: u32) {
+    if points.is_empty() { return }
+    let half = width / 2.0
+    let r = extent(points)
+    let (x0, x1) = span(r.left - half - 1.0, r.right + half + 1.0, p.w)
+    let (y0, y1) = span(r.top - half - 1.0, r.bottom + half + 1.0, p.h)
+    if x1 <= x0 || y1 <= y0 { return }
+    // First how much the whole line covers, then the colour once, so that its corners are not painted twice.
+    let wide = x1 - x0
+    let mask: Vec<u8> = Vec.filled(wide * (y1 - y0), 0)
+    // The part of each row that the line touches.
+    let rows: Vec<(u64, u64)> = Vec.filled(y1 - y0, (x1, x0))
+    for i in 0..std.num.max(points.len(), 2) - 1 {
+        let (a, b) = (points[i], points[std.num.min(i + 1, points.len() - 1)])
+        let (dx, dy) = (b.x - a.x, b.y - a.y)
+        let long = std.num.max(dx * dx + dy * dy, 0.0001)
+        let (top, bottom) = span(std.num.min(a.y, b.y) - half - 1.0, std.num.max(a.y, b.y) + half + 1.0, p.h)
+        for y in top..bottom {
+            let py = y.to_f32() + 0.5 - a.y
+            // The stretch of the line that can reach this row.
+            let (t0, t1): (f32, f32) = if std.f32.abs(dy) < 0.01 { (0.0, 1.0) } else { (std.num.clamp((py - half - 1.0) / dy, 0.0, 1.0), std.num.clamp((py + half + 1.0) / dy, 0.0, 1.0)) }
+            let (xa, xb) = (a.x + dx * t0, a.x + dx * t1)
+            let (left, right) = span(std.num.min(xa, xb) - half - 1.0, std.num.max(xa, xb) + half + 1.0, p.w)
+            let row = y - y0
+            rows[row] = (std.num.min(rows[row].0, left), std.num.max(rows[row].1, right))
+            for x in left..right {
+                let px = x.to_f32() + 0.5 - a.x
+                let t = std.num.clamp((px * dx + py * dy) / long, 0.0, 1.0)
+                let (ex, ey) = (px - dx * t, py - dy * t)
+                let share = cover(std.f32.sqrt(ex * ex + ey * ey) - half).to_u8()
+                let k = row * wide + x - x0
+                if share > mask[k] { mask[k] = share }
+            }
+        }
+    }
+    for y in y0..y1 { for x in rows[y - y0].0..rows[y - y0].1 { p.tint(y * p.w + x, mask[(y - y0) * wide + x - x0].to_u32(), colour) } }
+}
+
+/// The smallest box around all the points.
+priv fn extent(points: Vec<Dot>) -> Edges {
+    let r = Edges { left: points[0].x, top: points[0].y, right: points[0].x, bottom: points[0].y }
+    for d in points { r = Edges { left: std.num.min(r.left, d.x), top: std.num.min(r.top, d.y), right: std.num.max(r.right, d.x), bottom: std.num.max(r.bottom, d.y) } }
+    r
+}
+
+/// Fills the inside of a shape. Its edge is rough, so draw a line around it.
+pub fn Picture.fill_shape(mut p: Picture, points: Vec<Dot>, colour: u32) {
+    if points.is_empty() { return }
+    let r = extent(points)
+    let (x0, x1) = span(r.left, r.right, p.w)
+    let (y0, y1) = span(r.top, r.bottom, p.h)
+    for y in y0..y1 { for x in x0..x1 {
+        let (px, py) = (x.to_f32() + 0.5, y.to_f32() + 0.5)
+        let inside = false
+        for i in 0..points.len() {
+            let (a, b) = (points[i], points[(i + 1) % points.len()])
+            if (a.y > py) != (b.y > py) && px < a.x + (py - a.y) * (b.x - a.x) / (b.y - a.y) { inside = !inside }
+        }
+        if inside { p.tint(y * p.w + x, 255, colour) }
+    } }
+}

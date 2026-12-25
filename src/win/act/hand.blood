@@ -1,0 +1,62 @@
+/// Mouse events go out from a thread of their own. Windows asks our hooks about each one, and they run on the shell's
+/// thread. If that thread sends the event itself, about 1 click in 1,000 waits for 300 ms.
+namespace blood_rain.win
+
+/// Posted to the shell once an event is out. `wparam` is 1 if Windows took it.
+priv const SENT: u32 = 0x8002
+/// Something is badly wrong if Windows needs longer than this.
+priv const HAND_MS: u64 = 1000
+
+/// The thread, or 0 if there is none. Then the shell sends its events itself.
+pub struct Hand { thread: u32 }
+
+pub fn Hand.new() -> Hand needs { Win32 } {
+    let thread: u32 = 0
+    let handle = Win32.new_thread(0, 0, std.ffi.CFn.raw(Win32.hand_thread()), Win32.thread_id().to_u64(), 0, mut thread)
+    if handle == 0 { return Hand { thread: 0 } }
+    let _ = Win32.close(handle)
+    // It can take letters once it has said hello.
+    if Hand.wait(1) == 0 { Hand { thread: 0 } } else { Hand { thread } }
+}
+
+/// Sends mouse events one by one, and answers the hooks meanwhile. Gives the number that Windows took.
+pub fn Hand.send(h: Hand, events: Vec<Input>) -> u32 needs { Win32 } {
+    let posted: u64 = 0
+    for e in events {
+        if h.thread == 0 || Win32.post(h.thread, SENT, e.a.to_u64() | e.b.to_u64() << 32, e.c.to_u64() | e.d.to_u64() << 32) == 0 { break }
+        posted += 1
+    }
+    let sent = Hand.wait(posted)
+    for i in posted..events.len() { sent += Win32.send_input(1, [events[i]], 40) }
+    sent
+}
+
+/// Waits for `n` reports and adds them up.
+priv fn Hand.wait(n: u64) -> u32 needs { Win32 } {
+    let m = Msg { hwnd: 0, message: 0, pad: 0, wparam: 0, lparam: 0, time: 0, x: 0, y: 0, pad2: 0 }
+    let (got, sum, end) = (0u64, 0u32, Win32.ticks() + HAND_MS)
+    loop {
+        // Windows calls our hooks from inside `peek`.
+        while got < n && Win32.peek(mut m, 0, SENT, SENT, 1) != 0 { got += 1; sum += m.wparam.to_u32() }
+        if got == n || Win32.ticks() >= end { return sum }
+        let _ = Win32.wait(0, 0, 0, 5, 0x04FF)
+    }
+}
+
+@c_fn("blood_rain_hand")
+fn on_hand(home: u64) -> u32 {
+    provide { std.Unsafe } { provide { Win32 } {
+        let m = Msg { hwnd: 0, message: 0, pad: 0, wparam: 0, lparam: 0, time: 0, x: 0, y: 0, pad2: 0 }
+        // The first look makes the letter box.
+        let _ = Win32.peek(mut m, 0, SENT, SENT, 0)
+        let _ = Win32.post(home.to_u32(), SENT, 1, 0)
+        while Win32.next_message(mut m, 0, 0, 0) > 0 {
+            if m.message != SENT { continue }
+            let e = Input { kind: 0, pad: 0, a: low(m.wparam), b: low(m.wparam >> 32), c: low(m.lparam), d: low(m.lparam >> 32), e: 0, f: TAG }
+            let _ = Win32.post(home.to_u32(), SENT, Win32.send_input(1, [e], 40).to_u64(), 0)
+        }
+        0
+    } }
+}
+
+fn low(v: u64) -> u32 { (v & 0xFFFFFFFF).to_u32() }

@@ -1,0 +1,43 @@
+/// For a model on this PC that can draw a box: one question about the whole picture.
+namespace blood_rain
+
+/// Enough dots for any screen. With twice as many the model finds hardly more, and needs twice as long.
+pub const FULL_LOOK: u64 = 500_000
+/// A thing that was large enough at the last look needs fewer. With 200,000 the model was sure and wrong in 1 of 5 pictures, whatever the size of the thing.
+priv const LEAST_LOOK: u64 = 300_000
+/// How many dots the short side of a thing keeps then.
+priv const THING_DOTS: f64 = 17.0
+
+/// On 397 real screens of the public ScreenSpot test, the right thing was found 139 times and a wrong one 20 times with these.
+priv const BOX_IS_IT: f64 = 0.3
+/// After a click there that changed nothing, and for a small picture.
+priv const BOX_SURELY: f64 = 0.6
+
+/// Good enough for a click, for a look of the thinker, or for nothing.
+@derive(Copy, Eq) pub enum Likely { Yes, Maybe, No }
+
+/// What the model marked: its place on the desktop, and how many dots the next look for the same thing needs.
+pub struct Marked { at: Patch, how: Likely, sure: f64, dots: u64 }
+
+/// The person's own words are enough. The model also says if the thing is there at all.
+pub fn box_question(what: str) -> str { "{\"place\":{\"type\":\"box\",\"instructions\":${std.json.encode(what)}}}" }
+
+/// How long the long side of a picture with about `dots` dots is. Pictures are never made larger.
+pub fn Picture.edge_for(p: Picture, dots: u64) -> u64 {
+    let (long, all) = (std.num.max(p.w, p.h), std.num.max(p.w * p.h, 1))
+    if all <= dots { long } else { (long.to_f64() * std.f64.sqrt(dots.to_f64() / all.to_f64())).to_u64() }
+}
+
+/// `.None` if there is no such thing on the picture. `strict` if it has to be surer than normal, and always at least as sure as `least`.
+pub fn Picture.marked(p: Picture, answers: std.json.Value, strict: bool, least: f64) -> Option<Marked> {
+    let a = answers.get_view("place")?
+    let b = a.get_view("box")?
+    let (l, r) = (b.get_view("left")?.as_f64()?, b.get_view("right")?.as_f64()?)
+    let (t, d) = (b.get_view("top")?.as_f64()?, b.get_view("bottom")?.as_f64()?)
+    let (w, h) = (p.w.to_f64(), p.h.to_f64())
+    let at = Spot { x: p.x + std.num.min(((l + r) / 2.0 * w).to_i32(), p.w.to_i32() - 1), y: p.y + std.num.min(((t + d) / 2.0 * h).to_i32(), p.h.to_i32() - 1) }
+    let sure = a.get_view("confidence")?.as_f64()?
+    let how: Likely = if sure >= std.num.max(least, if strict { BOX_SURELY } else { BOX_IS_IT }) { .Yes } else { .Maybe }
+    let shrink = THING_DOTS / std.num.max(std.num.min((r - l) * w, (d - t) * h), 1.0)
+    .Some(Marked { at: Patch.of(at, (r - l) * w, (d - t) * h), how, sure, dots: std.num.clamp((w * h * shrink * shrink).to_u64(), LEAST_LOOK, FULL_LOOK) })
+}

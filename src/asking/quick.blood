@@ -1,0 +1,95 @@
+/// Lets a small, very fast model pick the next click from the controls on the screen.
+/// Everything else goes to the brain: typing, answers, doubts, and whatever just failed.
+/// A pick is an ordinary line, so it needs the same yes and the same fresh screen as any other.
+namespace blood_rain
+
+/// The fast model may choose from 255 options.
+priv const MAX_OPTIONS: u64 = 250
+priv const LONGEST_NAME: u64 = 100
+/// In tests, wrong screens scored 0.25 at most and right ones 0.92 at least.
+priv const LIKELY: f64 = 0.6
+priv const SURE: f64 = 0.5
+
+/// The names already clicked for this request. Clicking one again is the brain's decision, so the
+/// fast model can never go round in circles. `switched` is true right after a change of window, when
+/// there is mostly something to carry over, which is the brain's work too.
+pub struct Quick { clicked: Vec<str>, switched: bool }
+
+/// What to ask. `names[i]` is what option `c<i>` clicks, or empty if the brain must take it.
+/// `state` and `asks` are JSON. `asks` is empty when there is nothing to ask.
+pub struct Question { state: str, asks: str, names: Vec<str> }
+
+pub fn Quick.new() -> Quick { Quick { clicked: Vec.new(), switched: false } }
+
+/// Call for every line that is carried out.
+pub fn Quick.ran(mut q: Quick, line: Line) {
+    q.switched = line.op is .Switch { .. }
+    if line.op is .Click { if line.at is .Named { name } { q.clicked.push(name.clone()) } }
+}
+
+pub fn Quick.ask(q: Quick, request: str, story: Story, screen: Screen, why: Why) -> Question {
+    let none = Question { state: "", asks: "", names: Vec.new() }
+    if why is .Mismatch | .NoChange | .Missed | .Refused | .Woke | .Appeared || q.switched || waits(request) || story.is_reply() || screen.controls.len() > MAX_OPTIONS { return none }
+    let names: Vec<str> = Vec.new()
+    let options = ""
+    let list = ""
+    for c in screen.controls {
+        if c.name.is_empty() || c.kind == "window" || c.kind == "page" || c.kind == BEHIND || c.kind == READ { continue }
+        let short = if c.name.len() > LONGEST_NAME { std.text.from_utf8_lossy(std.bytes.of_str(c.name)[0..LONGEST_NAME]) } else { c.name.clone() }
+        let shown = "${c.kind} ${std.json.encode(short)}"
+        options.push("\"c${names.len()}\":${std.json.encode(shown)},")
+        list.push("$shown, ")
+        let same: u64 = 0
+        for other in screen.controls { if other.name == c.name { same += 1 } }
+        let again = false
+        for name in q.clicked { if name == c.name { again = true } }
+        names.push(if clicks(c.kind) && same == 1 && !again { c.name.clone() } else { "" })
+    }
+    let useful = false
+    for name in names { if !name.is_empty() { useful = true } }
+    if !useful { return none }
+    let title = ""
+    for c in screen.controls { if c.id == screen.window { title = c.name.clone() } }
+    let here = "Is there a control on this screen that is a sensible next step for `request`, given `done_so_far`? The controls are: $list"
+    let state = "{\"request\":${std.json.encode(request)},\"done_so_far\":${std.json.encode(story.done())},\"window_title\":${std.json.encode(title)}}"
+    let asks = "{"
+    asks.push("\"next\":{\"type\":\"choice\",\"instructions\":\"A person asked for `request` on their computer. The steps in `done_so_far` have already run. Which control on the screen should be used next?\",\"criteria\":{$options\"done\":\"The request is already finished. Nothing is left to do.\"}},")
+    asks.push("\"here\":{\"type\":\"noul\",\"instructions\":${std.json.encode(here)}},")
+    asks.push("\"kind\":{\"type\":\"choice\",\"instructions\":\"What does the person want with `request`?\",\"criteria\":{\"use\":\"To have something done on the computer now, one time. Saying what they want or what is wrong counts too.\",\"rule\":\"To set a rule for later or for ever: whenever, each time, every, until, keep doing.\",\"show\":\"To have something pointed at, circled, marked or drawn on the screen.\",\"answer\":\"To get an answer or an explanation in words.\"}}}")
+    Question { state, asks, names: move names }
+}
+
+/// True if the words set a condition or a time, so nothing should be clicked at once. The fast model misses that now and then.
+priv fn waits(request: str) -> bool {
+    let low = " ${std.text.lower(request).replace(",", " ")} "
+    for w in [" when ", " whenever ", " once ", " as soon as ", " if ", " until ", " till ", " after ", " every ", " each ", " while ", " wait "] { if low.contains(w) { return true } }
+    false
+}
+
+/// The name to click, or `.None` if the brain should decide.
+pub fn Question.pick(q: Question, answers: std.json.Value) -> Option<str> {
+    let now = if answers.get_view("kind") is .Some(k) { number(k, "probabilities", "use") } else { 0.0 }
+    if !(number(answers, "here", "noul") >= LIKELY && now >= LIKELY && number(answers, "next", "confidence") >= SURE) { return .None }
+    let .Some(next) = answers.get_view("next") else { return .None }
+    let .Some(choice) = next.get_view("choice") else { return .None }
+    let picked = choice.as_str() ?? ""
+    for i in 0..q.names.len() { if picked == "c$i" && !q.names[i].is_empty() { return .Some(q.names[i].clone()) } }
+    .None
+}
+
+/// The fast model's pick as a plan of one line. The brain is asked again on the next screen.
+pub fn one_click(request: u64, n: u64, name: str) -> Vec<Event> {
+    [.Planned { request, line: Line { n, op: .Click, at: .Named { name: name.clone() }, careful: false } }, .PlanEnd { request, rest: false }]
+}
+
+/// Missing counts as no.
+priv fn number(answers: std.json.Value, question: str, field: str) -> f64 {
+    let .Some(a) = answers.get_view(question) else { return 0.0 }
+    let .Some(x) = a.get_view(field) else { return 0.0 }
+    x.as_f64() ?? 0.0
+}
+
+/// A box needs text and a slider needs a place, which only the brain can give.
+priv fn clicks(kind: str) -> bool {
+    kind == "button" || kind == "link" || kind == "item" || kind == "menu item" || kind == "tab" || kind == "checkbox" || kind == "option" || kind == "dropdown"
+}

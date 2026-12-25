@@ -1,0 +1,69 @@
+/// A recording in its frame, with what the person said, and how long the answer took.
+namespace blood_rain_film
+
+priv const X: f32 = 140.0
+priv const Y: f32 = 30.0
+priv const WIDE: f32 = 1640.0
+priv const HIGH: f32 = 881.5
+
+pub fn clip(f: Fonts, mut l: Layer, k: u64, t: f32, raw: Vec<u8>) {
+    let c = clips().get(k) ?? return
+    window(f, mut l, c, c.from + t, 0.0, true, raw)
+}
+
+/// The arena. When the clock of the test hits 0, the frame grows until the game fills the film.
+pub fn arena(f: Fonts, mut l: Layer, t: f32, raw: Vec<u8>) {
+    let a = arena_take()
+    let source = a.clip.from + t
+    window(f, mut l, a.clip, source, ramp(a.wake + 0.2, a.wake + 1.9, source), false, raw)
+}
+
+/// The page of the arena without the title and the edges of its window: left, top, width and height in the recording. It is stretched by 6% in height to fill the film.
+priv const GAME: (f32, f32, f32, f32) = (22.0, 31.0, 1876.0, 991.0)
+
+/// A dot of a recording. While some of them were made, a note of another program stood in the lower right corner. What is left of it goes on there.
+priv fn shown(raw: Vec<u8>, x: f32, y: f32, noted: bool) -> Color { taken(raw, if noted && x > 1532.0 && y > 800.0 { 1532.0 } else { x }, y) }
+
+/// Second `source` of a recording in its frame. With `full` at 1 there is no frame, and the camera sees `GAME`.
+priv fn window(f: Fonts, mut l: Layer, c: Clip, source: f32, full: f32, noted: bool, raw: Vec<u8>) {
+    let first = if c.said.is_empty() { 0.0 } else { c.said[0].enter - c.from }
+    let u = drift(source - c.from, first)
+    let zoom = mix(BOX.zoom, c.far.zoom, u)
+    let (w, h) = (SHOT_W.to_f32() / zoom, SHOT_H.to_f32() / zoom)
+    // The window does not reach the edges of the recording, and what is beside it stays out of the film.
+    let x0 = clamp(mix(BOX.x, c.far.x, u) - w / 2.0, 10.0, 1910.0 - w)
+    let y0 = clamp(mix(BOX.y, c.far.y, u) - h / 2.0, 0.0, SHOT_H.to_f32() - h)
+    let (gx, gy, gw, gh) = GAME
+    let (x0, y0, w, h) = (mix(x0, gx, full), mix(y0, gy, full), mix(w, gw, full), mix(h, gh, full))
+    // A red light behind the frame, stronger while the machine thinks.
+    let (which, clock, busy) = answer(c, source)
+    let (x, y, wide, high) = (mix(X, 0.0, full), mix(Y, 0.0, full), mix(WIDE, 1920.0, full), mix(HIGH, 1080.0, full))
+    panel(mut l, x - 3.0, y - 3.0, wide + 6.0, high + 6.0, 21.0 * (1.0 - full), 1.0) { px, _py => let k = 0.5 + 0.5 * std.f32.sin(px * 0.006 - source * 4.0); Color { r: 0.42 + 0.5 * busy * k, g: 0.10, b: 0.15 } }
+    if raw.len() == SHOT_W * SHOT_H * 4 { panel(mut l, x, y, wide, high, 18.0 * (1.0 - full), 1.0) { px, py => shown(raw, x0 + px * w / wide, y0 + py * h / high, noted) } }
+    if full >= 1.0 { return }
+    if which is .Some(i) {
+        let s = c.said[i]
+        let on = come(source, s.enter) * (1.0 - full)
+        // Blood runs along the edge until the answer is there. The whole edge is 3.5 seconds.
+        let run = clock / 3.5 * WIDE
+        let line = 1.0 - ramp(0.8, 1.6, source - s.done)
+        panel(mut l, X, 926.0, std.f32.max(run, 9.0), 9.0, 4.5, line) { _x, py => wet(0.0, 1.0 - py / 4.5, 0.75, .Blood) }
+        let blobs: Vec<Blob> = []
+        let fall = std.f32.max(source - s.done, 0.0)
+        let (bx, by) = ((X + run - 960.0) / 540.0, (540.0 - 930.0) / 540.0 - 2.2 * fall * fall)
+        if by > -1.1 { blobs.push(limb(bx, by, 0.019 * on, bx - 0.010 * busy, by + 0.05 * std.f32.min(fall * 6.0, 1.0), 0.008, 0.02, .Blood)) }
+        flesh(mut l, blobs, .None, 1.0)
+        let _ = f.bold.draw(mut l, s.text, X, 1026.0 + (1.0 - on) * 30.0, if s.text.len() > 52 { 46.0 } else { 56.0 }, INK, on, .Left)
+        let _ = f.bold.draw(mut l, seconds_of(clock), X + WIDE, 1030.0, 74.0, RED, on, .Right)
+    }
+}
+
+/// The last sentence before second `now` of the recording, how long its answer took so far, and 1 while it is not there yet.
+fn answer(c: Clip, now: f32) -> (Option<u64>, f32, f32) {
+    let out: (Option<u64>, f32, f32) = (.None, 0.0, 0.0)
+    for i in 0..c.said.len() { let s = c.said[i]; if now >= s.enter { out = (.Some(i), std.f32.min(now, s.done) - s.enter, if now < s.done { 1.0 } else { 0.0 }) } }
+    out
+}
+
+/// 1.07 as "1.07 s".
+fn seconds_of(t: f32) -> str { let n = (t * 100.0).round().to_u64(); let low = n % 100; "${n / 100}.${if low < 10 { "0" } else { "" }}$low s" }

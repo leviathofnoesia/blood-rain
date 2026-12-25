@@ -1,0 +1,181 @@
+/// Wet, living blood: round shapes that melt together, lit in 3D, one ray for each dot of the picture.
+namespace blood_rain_film
+
+/// What a shape is made of. `Ice` is the blood of others.
+@derive(Copy, Eq) pub enum Skin { Blood, Ice, Eye }
+
+/// A ball at each end and everything between them. `melt` is how softly it joins the rest. One unit is 540 dots, (0, 0) is the middle.
+@derive(Copy) pub struct Blob { ax: f32, ay: f32, az: f32, ar: f32, bx: f32, by: f32, bz: f32, br: f32, melt: f32, skin: Skin, tear: bool }
+
+/// The eye of a drop: its middle and size, where it looks, and how far it is open, from 0 to 1.
+@derive(Copy) pub struct Eye { x: f32, y: f32, z: f32, r: f32, gx: f32, gy: f32, open: f32 }
+
+@derive(Copy) pub struct Color { r: f32, g: f32, b: f32 }
+
+pub fn ball(x: f32, y: f32, r: f32, melt: f32, skin: Skin) -> Blob { limb(x, y, r, x, y, r, melt, skin) }
+pub fn limb(ax: f32, ay: f32, ar: f32, bx: f32, by: f32, br: f32, melt: f32, skin: Skin) -> Blob { Blob { ax, ay, az: 0.0, ar, bx, by, bz: 0.0, br, melt, skin, tear: false } }
+
+const UNIT: f32 = 540.0
+const TILE: u64 = 24
+
+/// Repeatable noise from 0 to 1.
+@overflow(wrap)
+pub fn rand(n: u64) -> f32 {
+    let x = (n + 0x9E3779B97F4A7C15) * 0xBF58476D1CE4E5B9
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EB
+    ((x ^ (x >> 31)) >> 40).to_f32() / 16777216.0
+}
+
+pub fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+pub fn clamp(x: f32, a: f32, b: f32) -> f32 { std.f32.min(std.f32.max(x, a), b) }
+/// 0 below `a`, 1 above `b`, smooth between.
+pub fn ramp(a: f32, b: f32, x: f32) -> f32 { let t = clamp((x - a) / (b - a), 0.0, 1.0); t * t * (3.0 - 2.0 * t) }
+priv fn blend(a: Color, b: Color, t: f32) -> Color { Color { r: mix(a.r, b.r, t), g: mix(a.g, b.g, t), b: mix(a.b, b.b, t) } }
+
+/// The distance to a drop that hangs from its tip: the middle is (`ax`, `ay`), half its height is `ar`, and `bx` bends the tip aside.
+@inline priv fn Blob.torn(b: Blob, x: f32, y: f32, z: f32) -> f32 {
+    let v = (y - b.ay) / b.ar
+    let up = clamp(v, -1.0, 1.4) + 1.0
+    let (dx, dz) = ((x - b.ax) / b.ar - b.bx * up * up * 0.25, z / b.ar)
+    let rr = dx * dx + dz * dz
+    if v >= 0.999 { return (rr + (v - 0.999) * (v - 0.999)).sqrt() * b.ar }
+    // The square of its half width, 0 at both ends, and how that changes with the height.
+    let half = (1.0 - v) * 0.5
+    let thin = half * half.sqrt()
+    let wide = (1.0 - v * v) * thin
+    let turn = -2.0 * v * thin - (1.0 - v * v) * 0.75 * half.sqrt()
+    (rr - wide) / std.f32.max((4.0 * rr + turn * turn).sqrt(), 0.05) * b.ar
+}
+
+@inline priv fn Blob.distance(b: Blob, x: f32, y: f32, z: f32) -> f32 {
+    if b.tear { return b.torn(x, y, z) }
+    let (vx, vy, vz) = (b.bx - b.ax, b.by - b.ay, b.bz - b.az)
+    let (px, py, pz) = (x - b.ax, y - b.ay, z - b.az)
+    let len = vx * vx + vy * vy + vz * vz
+    let h = if len < 0.000001 { 0.0 } else { clamp((px * vx + py * vy + pz * vz) / len, 0.0, 1.0) }
+    let (dx, dy, dz) = (px - vx * h, py - vy * h, pz - vz * h)
+    (dx * dx + dy * dy + dz * dz).sqrt() - (b.ar + (b.br - b.ar) * h)
+}
+
+@inline priv fn field(near: [Blob], x: f32, y: f32, z: f32) -> f32 {
+    let d: f32 = 9.0
+    for b in near {
+        let e = b.distance(x, y, z)
+        let h = std.f32.max(b.melt - (d - e).abs(), 0.0) / b.melt
+        d = std.f32.min(d, e) - h * h * b.melt * 0.25
+    }
+    d
+}
+
+/// The studio around the blood: a big soft window at the upper left, a thin red one at the right, and dark below.
+priv fn studio(x: f32, y: f32, z: f32) -> Color {
+    let window = ramp(0.0, 0.16, 0.36 - (x + 0.46).abs()) * ramp(0.0, 0.16, 0.34 - (y - 0.52).abs()) * ramp(-0.1, 0.3, z)
+    let strip = ramp(0.0, 0.10, 0.12 - (x - 0.86).abs()) * ramp(0.0, 0.5, 0.75 - (y - 0.05).abs())
+    let sky = 0.05 + 0.10 * std.f32.max(y, 0.0)
+    Color { r: sky + 1.5 * window + 1.1 * strip, g: sky * 0.6 + 1.42 * window + 0.30 * strip, b: sky * 0.7 + 1.42 * window + 0.36 * strip }
+}
+
+/// The light of a wet surface with the normal `n`, seen from straight ahead.
+pub fn wet(nx: f32, ny: f32, nz: f32, skin: Skin) -> Color {
+    let l = std.f32.max(nx * -0.48 + ny * 0.62 + nz * 0.62, 0.0)
+    let edge = 1.0 - std.f32.max(nz, 0.0)
+    let e2 = edge * edge
+    let (deep, lit, glow) = if skin == .Ice { (Color { r: 0.08, g: 0.12, b: 0.17 }, Color { r: 0.42, g: 0.58, b: 0.70 }, Color { r: 0.25, g: 0.40, b: 0.52 }) }
+        else { (Color { r: 0.20, g: 0.0, b: 0.02 }, Color { r: 0.84, g: 0.03, b: 0.10 }, Color { r: 0.55, g: 0.02, b: 0.07 }) }
+    let base = blend(deep, lit, l * 0.95 + 0.05)
+    // Straight ahead is (0, 0, -1), so its mirror image is 2 nz n - (0, 0, 1).
+    let s = studio(2.0 * nz * nx, 2.0 * nz * ny, 2.0 * nz * nz - 1.0)
+    let mirror = 0.09 + 0.75 * e2 * e2 * edge
+    let k = 0.55 + mirror
+    Color { r: base.r + glow.r * e2 * 0.5 + s.r * k * 0.62, g: base.g + glow.g * e2 * 0.5 + s.g * k * 0.62, b: base.b + glow.b * e2 * 0.5 + s.b * k * 0.62 }
+}
+
+/// The white of the eye, its red ring and its black middle. `nx` and the others point from the middle of the eye.
+priv fn seen(e: Eye, nx: f32, ny: f32, nz: f32) -> Color {
+    let gz = std.f32.max(1.0 - e.gx * e.gx - e.gy * e.gy, 0.0).sqrt()
+    let c = clamp(nx * e.gx + ny * e.gy + nz * gz, -1.0, 1.0)
+    let off = std.f32.max(1.0 - c * c, 0.0).sqrt()
+    let l = 0.45 + 0.55 * std.f32.max(nx * -0.48 + ny * 0.62 + nz * 0.62, 0.0)
+    let white = Color { r: 1.0 * l, g: 0.94 * l, b: 0.92 * l }
+    // Fine red veins run in from the side.
+    let turn = std.f32.atan2(ny - e.gy, nx - e.gx)
+    let vein = ramp(0.62, 0.98, off) * ramp(0.82, 1.0, std.f32.sin(turn * 11.0 + std.f32.sin(off * 19.0) * 1.3)) * 0.65
+    let shell = blend(white, Color { r: 0.70, g: 0.05, b: 0.08 }, vein)
+    let rays = 0.72 + 0.28 * std.f32.sin(turn * 34.0 + std.f32.sin(turn * 9.0) * 2.0)
+    let heat = ramp(0.20, 0.52, off)
+    let ring = Color { r: mix(1.0, 0.62, heat) * rays, g: mix(0.34, 0.02, heat) * rays, b: mix(0.18, 0.06, heat) * rays }
+    let iris = blend(Color { r: 0.02, g: 0.0, b: 0.01 }, ring, ramp(0.225, 0.255, off))
+    let eye = blend(iris, Color { r: 0.14, g: 0.0, b: 0.02 }, ramp(0.46, 0.55, off))
+    let all = blend(eye, shell, ramp(0.55, 0.585, off))
+    let s = studio(2.0 * nz * nx, 2.0 * nz * ny, 2.0 * nz * nz - 1.0)
+    Color { r: all.r + s.r * 0.55, g: all.g + s.g * 0.55, b: all.b + s.b * 0.55 }
+}
+
+/// Follows one straight ray. The color, and how much of the dot it covers.
+priv fn look(near: [Blob], eye: Option<Eye>, x: f32, y: f32) -> (Color, f32) {
+    let z: f32 = 1.5
+    let least: f32 = 9.0
+    let hit = false
+    for _i in 0..56u64 {
+        let d = field(near, x, y, z)
+        least = std.f32.min(least, d)
+        if d < 0.0016 { hit = true; break }
+        z -= d * 0.92
+        if z < -1.5 { break }
+    }
+    // A ray that just misses still covers a part of its dot.
+    let cover = if hit { 1.0 } else { clamp(1.0 - (least - 0.0016) * UNIT * 1.1, 0.0, 1.0) }
+    if cover <= 0.01 { return (Color { r: 0.0, g: 0.0, b: 0.0 }, 0.0) }
+    let e: f32 = 0.004
+    let gx = field(near, x + e, y, z) - field(near, x - e, y, z)
+    let gy = field(near, x, y + e, z) - field(near, x, y - e, z)
+    let gz = if hit { field(near, x, y, z + e) - field(near, x, y, z - e) } else { 0.0 }
+    let n = std.f32.max((gx * gx + gy * gy + gz * gz).sqrt(), 0.000001)
+    let best: f32 = 9.0
+    let skin: Skin = .Blood
+    for b in near { let d = b.distance(x, y, z); if d < best { best = d; skin = b.skin } }
+    let color = wet(gx / n, gy / n, gz / n, skin)
+    if eye is .Some(o) {
+        let (ex, ey) = ((x - o.x) / o.r, (y - o.y) / o.r)
+        let ez = 1.0 - ex * ex - ey * ey
+        if ez > 0.0 && o.open > 0.02 {
+            // The lids leave a shape like an almond open.
+            let gap = o.open * 0.92 * std.f32.max(1.0 - ex * ex * 1.02, 0.0).sqrt() - ey.abs()
+            let k = ramp(-0.004, 0.022, gap)
+            if k > 0.0 {
+                let shade = 0.35 + 0.65 * ramp(0.0, 0.26, gap)
+                let s = seen(o, ex, ey, ez.sqrt())
+                return (blend(color, Color { r: s.r * shade, g: s.g * shade, b: s.b * shade }, k), cover)
+            }
+        }
+    }
+    (color, cover)
+}
+
+/// Draws the blobs. `eye` lies on top of them.
+pub fn flesh(mut l: Layer, blobs: Vec<Blob>, eye: Option<Eye>, alpha: f32) {
+    let near: Vec<Blob> = []
+    let reach = TILE.to_f32() / UNIT * 0.75
+    for ty in 0..H / TILE {
+        for tx in 0..W / TILE {
+            let mx = ((tx * TILE + TILE / 2).to_f32() - 960.0) / UNIT
+            let my = (540.0 - (ty * TILE + TILE / 2).to_f32()) / UNIT
+            near.clear()
+            for b in blobs { if (Blob { az: 0.0, bz: 0.0, ..b }).distance(mx, my, 0.0) < reach + b.melt * 0.5 { near.push(b) } }
+            if near.is_empty() { continue }
+            for y in ty * TILE..(ty + 1) * TILE {
+                for x in tx * TILE..(tx + 1) * TILE {
+                    let (c, cover) = look(near, eye, (x.to_f32() + 0.5 - 960.0) / UNIT, (540.0 - y.to_f32() - 0.5) / UNIT)
+                    if cover > 0.0 { l.dot(x, y, c, cover * alpha) }
+                }
+            }
+        }
+    }
+}
+
+/// A drop with its tip up, `size` high in units, and its eye.
+pub fn drop(x: f32, y: f32, size: f32, wobble: f32, skin: Skin, mut out: Vec<Blob>) {
+    out.push(Blob { ax: x, ay: y + size * 0.06, az: 0.0, ar: size * 0.56, bx: wobble * 0.35, by: 0.0, bz: 0.0, br: 0.0, melt: size * 0.16, skin, tear: true })
+}
+
+pub fn drop_eye(x: f32, y: f32, size: f32, gx: f32, gy: f32, open: f32) -> Eye { Eye { x, y: y - size * 0.13, z: 0.0, r: size * 0.235, gx, gy, open } }

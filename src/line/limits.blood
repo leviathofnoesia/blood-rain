@@ -1,0 +1,27 @@
+/// What no model may do, whatever it thinks: work for a person who only asks the way, or guess who gets something.
+namespace blood_rain
+
+/// Lets the thinker's line through, or turns it into a reason to try again. A limit on an order that the person did not
+/// ask for is taken away. `typed` is the box we typed in last and the text, since the person's last words.
+pub fn limited(move e: Event, words: str, story: Story, typed: Option<(str, str)>, screen: Option<Screen>) -> Event {
+    let .Planned { request, line } = e else { return e }
+    if line.op is .Order { order } {
+        if (order.times > 1 && !story.named_number()) || (order.times == 1 && says_each_time(words)) {
+            let free = Order { times: 0, ..order.clone() }
+            return limited(.Planned { request, line: Line { op: .Order { order: move free }, ..line.clone() } }, words, story, typed, screen)
+        }
+    }
+    let acts = if line.op is .Order { order } { order.op(0).is_some() } else { !line.op.is_harmless() }
+    if acts && asks_the_way(words) {
+        return .Garbled { request, call: "${line.in_words(.None)}. The person only asked where or how. Show it with draw and do not do it." }
+    }
+    let .Some((field, text)) = typed else { return e }
+    let .Some(s) = screen else { return e }
+    if !(line.op is .Click) { return e }
+    let name = match line.at {
+        .Named { name } => name.clone()
+        .Point { x, y } => if s.under(x, y) is .Some(c) { c.name.clone() } else { "" }
+    }
+    if !guesses_who(field, text, name, s.choices(), words) { return e }
+    .Garbled { request, call: "click ${std.json.encode(name)}. More than one fits, and the person did not say which. Ask with show choices." }
+}

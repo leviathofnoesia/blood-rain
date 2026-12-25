@@ -1,0 +1,181 @@
+/// Standing orders: what the thinker leaves behind so that no model is needed at the moment itself.
+/// Something to do again and again is one order, not one answer each time.
+namespace blood_rain
+
+pub enum When {
+    /// A thing is on the screen. Fires for each new place.
+    Sight { thing: Thing }
+    /// Every so many ms.
+    Every { ms: u64 }
+    /// A control or text with these words appears.
+    Text { text: str }
+    /// The window in front changes and settles.
+    Change
+    /// A statement about the picture turns true. Another model judges it.
+    Turns { state: str }
+}
+
+/// How an order knows its thing.
+pub enum Thing {
+    /// By colour and size. The computer finds it alone, in every frame.
+    Like { look: Look }
+    /// By words. A model that sees looks for it in each new picture. If there are more descriptions, the best one is found out by trying.
+    Meant { words: Vec<str> }
+}
+
+/// What an order does each time.
+pub enum Task {
+    Click { button: str }
+    /// One chord each time, in turn.
+    Keys { chords: Vec<str> }
+    Write { text: str }
+    Say { text: str }
+    /// Keeps a label at the thing that was found, or at the order's own place.
+    Label { text: str, colour: u32, size: i32 }
+    /// Asks the thinker.
+    Think { about: str }
+}
+
+/// `times` is how often it may run. 0 is without end.
+pub struct Order { name: str, when: When, task: Task, times: u64 }
+
+/// Fills in what changes from run to run. The app fills in {time} when it shows the text.
+pub fn Order.fill(o: Order, text: str, run: u64) -> str {
+    text.replace("{count}", "${run + 1}").replace("{left}", if o.times > run { "${o.times - run - 1}" } else { "" })
+}
+
+/// The colour and size of a thing on a picture.
+@derive(Copy, Eq)
+pub struct Look { colour: u32, w: u64, h: u64 }
+
+/// An order is as risky as the one action that it repeats, so one yes covers all its runs.
+pub fn Order.op(o: Order, run: u64) -> Option<Op> {
+    match o.task {
+        .Click { button } => .Some(if button == "double" { .DoubleClick } else if button == "right" { .RightClick } else { .Click })
+        .Keys { chords } => .Some(.Key { chord: chords[run % chords.len()].clone() })
+        .Write { text } => .Some(.Type { text: text.clone(), replace: false })
+        .Say { .. } | .Label { .. } | .Think { .. } => .None
+    }
+}
+
+/// How far a colour may be off, per channel. Video and smooth edges change it a little.
+priv const NEAR: i64 = 28
+
+fn alike(a: u32, b: u32) -> bool {
+    for shift in [0u32, 8, 16] {
+        let d = ((a >> shift) & 255).to_i64() - ((b >> shift) & 255).to_i64()
+        if d > NEAR || d < -NEAR { return false }
+    }
+    true
+}
+
+/// How far the same colour reaches from a pixel, as left, top, right, bottom. The end is not included.
+priv fn reach(p: Picture, x: u64, y: u64, colour: u32) -> (u64, u64, u64, u64) {
+    let (l, r, t, b) = (x, x + 1, y, y + 1)
+    while l > 0 && alike(p.pixels[y * p.w + l - 1], colour) { l -= 1 }
+    while r < p.w && alike(p.pixels[y * p.w + r], colour) { r += 1 }
+    let mid = l + (r - l) / 2
+    if !alike(p.pixels[y * p.w + mid], colour) { mid = x }
+    while t > 0 && alike(p.pixels[(t - 1) * p.w + mid], colour) { t -= 1 }
+    while b < p.h && alike(p.pixels[b * p.w + mid], colour) { b += 1 }
+    (l, t, r, b)
+}
+
+/// The box around the thing at a pixel. The person's pointer is part of the picture and may lie on top, so
+/// one line across is not enough: it takes the widest of a few. Stops early at `most`.
+priv fn box_at(p: Picture, x: u64, y: u64, colour: u32, most: u64) -> (u64, u64, u64, u64) {
+    let (l, t, r, b) = reach(p, x, y, colour)
+    for _ in 0..2u64 {
+        if r - l > most || b - t > most { break }
+        let (w, h) = (r - l, b - t)
+        for (px, py) in [(l + w / 4, t + h / 4), (l + w * 3 / 4, t + h / 4), (l + w / 4, t + h * 3 / 4), (l + w * 3 / 4, t + h * 3 / 4)] {
+            if !alike(p.pixels[py * p.w + px], colour) { continue }
+            let more = reach(p, px, py, colour)
+            l = std.num.min(l, more.0)
+            t = std.num.min(t, more.1)
+            r = std.num.max(r, more.2)
+            b = std.num.max(b, more.3)
+        }
+    }
+    (l, t, r, b)
+}
+
+/// The thing at a spot of the desktop. If that is only background, the nearest thing around it, because
+/// a model may point a little beside it. `.None` if there is nothing small enough.
+pub fn Look.at(p: Picture, spot: Spot) -> Option<Look> { let (look, _) = thing_near(p, spot, BESIDE)?; .Some(look) }
+
+/// How far beside a thing a model may point.
+const BESIDE: u64 = 48
+
+/// The thing at a spot or the nearest one around it up to `far` away, and a place on it: the middle, or the spot itself if it lies on something large.
+fn thing_near(p: Picture, spot: Spot, far: u64) -> Option<(Look, Spot)> {
+    let (x, y) = (spot.x.to_i64() - p.x.to_i64(), spot.y.to_i64() - p.y.to_i64())
+    for ring in 0..(far / 4).to_i64() + 1 {
+        for dy in -ring..=ring {
+            for dx in -ring..=ring {
+                if dx != ring && dx != -ring && dy != ring && dy != -ring { continue }
+                let (px, py) = (x + dx * 4, y + dy * 4)
+                if px < 0 || py < 0 || px >= p.w.to_i64() || py >= p.h.to_i64() { continue }
+                let colour = p.pixels[py.to_u64() * p.w + px.to_u64()]
+                let (l, t, r, b) = box_at(p, px.to_u64(), py.to_u64(), colour, std.num.max(p.w, p.h) / 3)
+                let (w, h) = (r - l, b - t)
+                if w >= 6 && h >= 6 && w * 3 < p.w && h * 3 < p.h && w < h * 8 && h < w * 8 {
+                    return .Some((Look { colour, w, h }, if ring == 0 && (w > BESIDE || h > BESIDE) { spot } else { Spot { x: p.x + (l + w / 2).to_i32(), y: p.y + (t + h / 2).to_i32() } }))
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// The first place in `area` of the picture that has the look. `area` is in desktop pixels.
+pub fn Look.find(k: Look, p: Picture, left: i32, top: i32, right: i32, bottom: i32) -> Option<Spot> {
+    let x0 = std.num.max(left, p.x) - p.x
+    let y0 = std.num.max(top, p.y) - p.y
+    let x1 = std.num.min(right.to_i64() - p.x.to_i64(), p.w.to_i64())
+    let y1 = std.num.min(bottom.to_i64() - p.y.to_i64(), p.h.to_i64())
+    if x1 <= x0.to_i64() || y1 <= y0.to_i64() { return .None }
+    let (sx, sy) = (std.num.max(k.w / 5, 1), std.num.max(k.h / 5, 1))
+    let y = y0.to_u64()
+    while y < y1.to_u64() {
+        let x = x0.to_u64()
+        while x < x1.to_u64() {
+            if alike(p.pixels[y * p.w + x], k.colour) {
+                let (l, t, r, b) = box_at(p, x, y, k.colour, std.num.max(k.w, k.h) * 2)
+                if close(r - l, k.w) && close(b - t, k.h) {
+                    return .Some(Spot { x: p.x + (l + (r - l) / 2).to_i32(), y: p.y + (t + (b - t) / 2).to_i32() })
+                }
+            }
+            x += sx
+        }
+        y += sy
+    }
+    .None
+}
+
+/// How many things in the picture have the look.
+pub fn Look.count(k: Look, p: Picture) -> u64 {
+    let found: Vec<(u64, u64, u64, u64)> = Vec.new()
+    let (sx, sy) = (std.num.max(k.w / 5, 1), std.num.max(k.h / 5, 1))
+    let y: u64 = 0
+    while y < p.h {
+        let x: u64 = 0
+        while x < p.w {
+            let known = false
+            for f in found { if x >= f.0 && y >= f.1 && x < f.2 && y < f.3 { known = true } }
+            if !known && alike(p.pixels[y * p.w + x], k.colour) {
+                let (l, t, r, b) = box_at(p, x, y, k.colour, std.num.max(k.w, k.h) * 2)
+                // The same thing may give a slightly different box from another of its pixels.
+                let (mx, my) = (l + (r - l) / 2, t + (b - t) / 2)
+                for f in found { if mx >= f.0 && my >= f.1 && mx < f.2 && my < f.3 { known = true } }
+                if !known && close(r - l, k.w) && close(b - t, k.h) { found.push((l, t, r, b)) }
+            }
+            x += sx
+        }
+        y += sy
+    }
+    found.len()
+}
+
+/// Within a third, or two pixels.
+priv fn close(a: u64, b: u64) -> bool { let d = if a > b { a - b } else { b - a }; d <= std.num.max(b / 3, 2) }

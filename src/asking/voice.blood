@@ -1,0 +1,96 @@
+/// Finds sentences in a stream of sound: where one starts, when it is worth a first guess, and when it ends.
+/// Sound is 16,000 samples a second, one channel.
+namespace blood_rain
+
+/// 20 ms.
+pub const FRAME: u64 = 320
+/// Sound kept from before the first loud moment, or the first letter would be missing.
+priv const LEAD: u64 = 15
+priv const START: u64 = 3
+/// So many quiet frames end a sentence: 0.6 s.
+priv const END: u64 = 30
+/// A short pause in the middle is a good moment for a guess: 0.2 s.
+priv const PAUSE: u64 = 10
+/// Without a pause, guess again after 0.7 s of new sound.
+pub const GUESS: u64 = 35
+/// Nobody speaks one sentence for longer than 25 s.
+priv const LONGEST: u64 = 1250
+
+/// For a server that listens along, send new sound every 0.1 s.
+pub const ALONG: u64 = 5
+
+/// Sound after a pause that is no longer than this holds no new words.
+pub const SILENT: u64 = (END - PAUSE) * FRAME
+
+/// A sentence so far, to write down. `id` counts sentences. `last` if the sentence is over. `still` if the person is silent now.
+pub struct Clip { id: u64, samples: Vec<i16>, last: bool, still: bool }
+
+/// `step` is how many frames of new sound are worth a guess.
+pub struct Voice { step: u64, rest: Vec<i16>, samples: Vec<i16>, id: u64, talking: bool, loud: u64, quiet: u64, since: u64, frames: u64, spoken: u64, floor: f64 }
+
+pub fn Voice.every(step: u64) -> Voice {
+    Voice { step, rest: Vec.new(), samples: Vec.new(), id: 0, talking: false, loud: 0, quiet: 0, since: 0, frames: 0, spoken: 0, floor: 90.0 }
+}
+
+/// Takes the next sound and gives the clips that are ready.
+pub fn Voice.hear(mut v: Voice, sound: Vec<i16>) -> Vec<Clip> {
+    let out: Vec<Clip> = Vec.new()
+    std.Vec.append_copy(mut v.rest, sound)
+    let at: u64 = 0
+    while at + FRAME <= v.rest.len() {
+        let frame = v.rest.slice(at, at + FRAME)
+        at += FRAME
+        if v.frame(frame) is .Some(c) { out.push(move c) }
+    }
+    v.rest = v.rest.slice(at, v.rest.len())
+    out
+}
+
+priv fn Voice.frame(mut v: Voice, frame: Vec<i16>) -> Option<Clip> {
+    let sum: f64 = 0.0
+    for s in frame { sum += s.to_f64() * s.to_f64() }
+    let level = std.f64.sqrt(sum / FRAME.to_f64())
+    let is_loud = level > v.floor * 3.0 + 60.0
+    // The room's own noise. It falls fast and rises slowly, so that speech does not count as noise.
+    v.floor = if level < v.floor { v.floor * 0.9 + level * 0.1 } else { v.floor * 0.998 + level * 0.002 }
+    if v.floor > 1500.0 { v.floor = 1500.0 }
+    std.Vec.append_copy(mut v.samples, frame)
+    if !v.talking {
+        v.loud = if is_loud { v.loud + 1 } else { 0 }
+        let keep = (LEAD + START) * FRAME
+        if v.samples.len() > keep { v.samples = v.samples.slice(v.samples.len() - keep, v.samples.len()) }
+        if v.loud < START { return .None }
+        v.talking = true
+        v.id += 1
+        v.quiet = 0
+        v.since = 0
+        v.frames = 0
+        v.spoken = START
+        return .None
+    }
+    v.frames += 1
+    v.since += 1
+    if is_loud { v.quiet = 0; v.spoken += 1 } else { v.quiet += 1 }
+    if v.quiet >= END || v.frames >= LONGEST {
+        let samples = std.mem.take(mut v.samples)
+        v.talking = false
+        v.loud = 0
+        // A cough or a key press is not a sentence.
+        return .Some(Clip { id: v.id, samples: if v.spoken < 8 { Vec.new() } else { move samples }, last: true, still: true })
+    }
+    let still = v.quiet == PAUSE && (v.since > PAUSE || v.step < PAUSE)
+    if v.spoken >= 12 && (still || v.since >= v.step) {
+        v.since = 0
+        return .Some(Clip { id: v.id, samples: v.samples.clone(), last: false, still })
+    }
+    .None
+}
+
+/// Notes that a transcriber makes about sounds that are not words.
+pub fn is_words(text: str) -> bool {
+    let t = std.text.trim(text)
+    if t.is_empty() || t.starts_with("[") || t.starts_with("(") || t.starts_with("*") { return false }
+    // What Whisper writes for silence.
+    let low = std.text.lower(t)
+    low != "you" && low != "thank you." && low != "thanks for watching!" && low != "."
+}

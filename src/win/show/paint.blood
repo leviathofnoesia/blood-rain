@@ -1,0 +1,69 @@
+/// A see-through picture with shapes, and putting it on the screen as a window.
+namespace blood_rain.win
+
+@repr(C) @derive(Copy) priv struct BitmapHeader { size: u32, w: i32, h: i32, planes: u16, bits: u16, packing: u32, bytes: u32, dx: i32, dy: i32, used: u32, needed: u32, colours: u32 }
+
+pub shareable extern service Paint {
+    fn section(dc: u64, info: BitmapHeader, usage: u32, mut bits: u64, file: u64, offset: u32) -> u64 = "CreateDIBSection";
+    fn put(hwnd: u64, screen: u64, at: Point, size: Point, from: u64, start: Point, key: u32, mut blend: u32, how: u32) -> i32 = "UpdateLayeredWindow";
+    fn copy_in(to: u64, @ptr from: [u32], bytes: u64) = "RtlMoveMemory";
+    fn box_font(h: i32, w: i32, turn: i32, lean: i32, weight: i32, italic: u32, under: u32, strike: u32, set: u32, a: u32, b: u32, quality: u32, family: u32, @ptr name: [u16]) -> u64 = "CreateFontW";
+}
+
+/// Colours are 0xAARRGGBB.
+pub struct Canvas { sheet: blood_rain.Picture }
+
+/// The memory that Windows can take a window's look from.
+priv struct Slab { dc: u64, bitmap: u64, old: u64, bits: u64 }
+
+priv fn Slab.new(w: i32, h: i32) -> Slab needs { Gdi, Paint } {
+    let dc = Gdi.memory_dc(0)
+    let info = BitmapHeader { size: 40, w, h: -h, planes: 1, bits: 32, packing: 0, bytes: 0, dx: 0, dy: 0, used: 0, needed: 0, colours: 0 }
+    let bits: u64 = 0
+    let bitmap = Paint.section(dc, info, 0, mut bits, 0, 0)
+    Slab { dc, bitmap, old: Gdi.select(dc, bitmap), bits }
+}
+
+priv fn Slab.drop(s: Slab) needs { Gdi } {
+    let _ = Gdi.select(s.dc, s.old)
+    let _ = Gdi.delete(s.bitmap)
+    let _ = Gdi.delete_dc(s.dc)
+}
+
+pub fn Canvas.new(w: i32, h: i32) -> Canvas { Canvas { sheet: blood_rain.Picture.blank(w.to_u64(), h.to_u64(), 0) } }
+
+/// Makes `hwnd` look like the picture, with its top left corner at `x`, `y`.
+pub fn Canvas.show(c: Canvas, hwnd: u64, x: i32, y: i32) needs { Gdi, Paint } {
+    let (w, h) = (c.sheet.w.to_i32(), c.sheet.h.to_i32())
+    let s = Slab.new(w, h)
+    if s.bits != 0 {
+        Paint.copy_in(s.bits, c.sheet.pixels, c.sheet.w * c.sheet.h * 4)
+        // Full strength, using the see-through value of each pixel.
+        let blend: u32 = 0x01FF0000
+        let _ = Paint.put(hwnd, 0, Point { x, y }, Point { x: w, y: h }, s.dc, Point { x: 0, y: 0 }, 0, mut blend, 2)
+    }
+    s.drop()
+}
+
+pub fn Canvas.fill(mut c: Canvas, r: Rect, corner: i32, colour: u32) { c.sheet.fill_box(edges(r, 0.0), corner.to_f32(), colour) }
+
+/// The line lies on the outermost dots of `r`.
+pub fn Canvas.outline(mut c: Canvas, r: Rect, corner: i32, colour: u32, width: f32) { c.sheet.edge_box(edges(r, 0.5), corner.to_f32(), colour, width) }
+
+/// A line through the middle of all the points.
+pub fn Canvas.stroke(mut c: Canvas, points: Vec<Point>, colour: u32, width: f32) { c.sheet.line(middles(points), width, colour) }
+
+/// A shape with a line around it.
+pub fn Canvas.shape(mut c: Canvas, points: Vec<Point>, colour: u32, width: f32, inside: u32) {
+    let around = middles(points)
+    c.sheet.fill_shape(around, inside)
+    let first = around[0]
+    around.push(first)
+    c.sheet.line(around, width, colour)
+}
+
+pub fn font(pixels: i32, bold: bool) -> blood_rain.letters.Font { blood_rain.letters.Font { size: pixels, bold } }
+
+priv fn edges(r: Rect, by: f32) -> blood_rain.Edges { blood_rain.Edges { left: r.left.to_f32() + by, top: r.top.to_f32() + by, right: r.right.to_f32() - by, bottom: r.bottom.to_f32() - by } }
+
+priv fn middles(points: Vec<Point>) -> Vec<blood_rain.Dot> { [blood_rain.Dot { x: p.x.to_f32() + 0.5, y: p.y.to_f32() + 0.5 } for p in points] }

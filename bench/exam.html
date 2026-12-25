@@ -1,0 +1,36 @@
+<!doctype html><html><head><meta charset=utf8><title>BR test exam</title><style>
+body{font:16px Segoe UI;margin:0;padding:80px 32px 32px;background:radial-gradient(90% 90% at 85% 10%,#3a0710,#0b0506 70%) fixed;color:#f6eeee;color-scheme:dark}h2{font-size:28px}button,input,textarea{font:inherit;padding:8px 12px;margin:4px;color:#f6eeee;background:#1c0c0f;border:1px solid #7a2532;border-radius:6px}button{background:#3a0f18}
+textarea{width:560px;height:140px;display:block}.p{display:none}#sug button{display:block;width:380px;text-align:left}
+#g{display:grid;grid-template-columns:repeat(4,96px);gap:8px;background:#1c0c0f;border-radius:8px;padding:8px;width:max-content}#g div{height:96px;display:grid;place-items:center;font:700 32px Segoe UI;border-radius:6px}
+#cell{position:absolute;width:44px;height:44px;border-radius:50%;background:#f4efe6;top:300px;left:60px}.dot{display:inline-block;width:40px;height:40px;border-radius:50%;margin:12px}</style></head><body>
+<div class=p id=mail><h2>New message</h2><label>To <input id=to autocomplete=off></label><div id=sug></div><label>Message <textarea id=msg aria-label=Message></textarea></label><button id=send>Send</button><p id=sent></p></div>
+<div class=p id=job><h2>Blood bank export</h2><p id=state>Running, please wait</p><button id=retry>Retry</button><button id=close>Close</button></div>
+<div class=p id=game><h2>2048</h2><p>Use the arrow keys. Score <b id=score>0</b></p><div id=g></div></div>
+<div class=p id=pond><h2>Bloodstream</h2><div id=cell></div></div>
+<div class=p id=dots><h2>Blood count</h2><div id=dd></div><button id=save>Save</button><button id=export>Export report</button><button id=settings>Settings</button></div>
+<div class=p id=light><h2>Centrifuge</h2><div id=lamp style="width:120px;height:120px;border-radius:50%;background:#e03131;margin:20px"></div><button id=start>Start</button><button id=quit>Quit</button></div>
+<script>
+// One page of the exam at a time. Everything that reaches the page is reported with its time.
+const q=new URLSearchParams(location.search),page=q.get('p'),log=(w,x)=>fetch('/log',{method:'POST',body:JSON.stringify({w,x,t:performance.now()})})
+const el=i=>document.getElementById(i);el(page).style.display='block'
+addEventListener('pointerdown',e=>log('down',[e.clientX,e.clientY,e.target.id||e.target.textContent.slice(0,30)]),true)
+// Mail: two people have the same first name.
+const people=['Andrew Miller, Donor desk','Andrew Novak, Lab','Bea Lindt, Ward 3'],to=el('to'),msg=el('msg')
+to.oninput=()=>{el('sug').innerHTML='';if(to.value.length>1)for(const n of people.filter(n=>n.toLowerCase().includes(to.value.toLowerCase()))){const b=document.createElement('button');b.textContent=n;b.onclick=()=>{to.value=n;el('sug').innerHTML='';log('to',n)};el('sug').append(b)}}
+msg.oninput=()=>log('msg',msg.value);el('send').onclick=()=>{log('sent',[to.value,msg.value]);el('sent').textContent='Sent to '+to.value}
+// Export job: fails again and again, and each time Retry is the right button.
+let tries=0;if(page=='job'){const fail=()=>{el('state').textContent='Export failed';log('failed')};setTimeout(fail,+(q.get('s')||6)*1000);el('retry').onclick=()=>{log('retry');el('state').textContent='Running, please wait';if(++tries<3)setTimeout(fail,2500);else el('state').textContent='Finished'};el('close').onclick=()=>log('close')}
+// 2048.
+let b=Array(16).fill(0),score=0;const put=()=>{const e=b.map((v,i)=>v?-1:i).filter(i=>i>=0);if(e.length)b[e[Math.random()*e.length|0]]=2}
+const show=()=>{el('g').innerHTML=b.map(v=>`<div style="background:hsl(350 ${v?75:35}% ${v?14+4*Math.log2(v):9}%)">${v||''}</div>`).join('');el('score').textContent=score}
+if(page=='game'){put();put();show();addEventListener('keydown',e=>{const d={ArrowLeft:0,ArrowUp:1,ArrowRight:2,ArrowDown:3}[e.key];if(d===undefined)return;const was=''+b
+ for(let r=0;r<4;r++){const ix=[0,1,2,3].map(c=>d==0?r*4+c:d==2?r*4+3-c:d==1?c*4+r:(3-c)*4+r);let l=ix.map(i=>b[i]).filter(v=>v);for(let i=0;i+1<l.length;i++)if(l[i]==l[i+1]){l[i]*=2;score+=l[i];l.splice(i+1,1)}ix.forEach((i,k)=>b[i]=l[k]||0)}
+ if(''+b!=was)put();show();log('move',score)})}
+// A thing that swims about.
+if(page=='pond'){const t0=performance.now();const swim=()=>{const t=(performance.now()-t0)/1000;el('cell').style.left=60+400*(1-Math.cos(t*.7))+'px';el('cell').style.top=300+120*Math.sin(t)+'px';requestAnimationFrame(swim)};swim()}
+if(page=='dots')el('dd').innerHTML=['#e0223a','#f4efe6','#e0223a','#8b5cf6','#f4efe6','#e0223a','#8b5cf6','#e0223a','#f4efe6','#e0223a'].map(c=>`<span class=dot style="background:${c}"></span>`).join('')
+// A light with no words: red, yellow, red, yellow, green. Only yellow to green is the moment.
+if(page=='light')[[7,'#fab005'],[9,'#e03131'],[11,'#fab005'],[13,'#2f9e44']].forEach(([s,c])=>setTimeout(()=>{el('lamp').style.background=c;log('lamp',c)},s*1000*(q.get('s')||1)))
+document.body.style.zoom=q.get('z')||1
+log('open')
+</script></body></html>

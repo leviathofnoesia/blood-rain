@@ -1,0 +1,149 @@
+/// What stands behind and between the scenes: the dark, the rain, the curtain of blood, tubes and pictures.
+namespace blood_rain_film
+
+/// Nearly black, with a red light at (`gx`, `gy`). Fine noise keeps the soft light free of stripes.
+pub fn dark(mut l: Layer, gx: f32, gy: f32, light: f32, n: u64) {
+    for y in 0..H {
+        for x in 0..W {
+            let (dx, dy) = ((x.to_f32() - gx) / 1150.0, (y.to_f32() - gy) / 820.0)
+            let k = std.f32.max(1.0 - (dx * dx + dy * dy).sqrt(), 0.0)
+            let g = k * k * light
+            let grain = (rand((y * W + x) * 7 + n * 13) - 0.5) * 0.014
+            l.dot(x, y, Color { r: 0.024 + 0.24 * g + grain, g: 0.016 + 0.012 * g + grain, b: 0.020 + 0.035 * g + grain }, 1.0)
+        }
+    }
+}
+
+/// Rain of blood at second `t`. `much` runs from 0 to 1. Far drops are small, slow and dark.
+pub fn rain(mut l: Layer, t: f32, much: f32) {
+    for i in 0..(190.0 * much).to_u64() {
+        let near = rand(i + 11)
+        let speed = 520.0 + 1500.0 * near * near
+        let long = 26.0 + 120.0 * near * near
+        let path = H.to_f32() + long + 60.0
+        let way = t * speed / path + rand(i + 5000)
+        let y = way.fract() * path - 30.0
+        let x = rand(i * 31 + way.floor().to_u64() * 977 + 3) * W.to_f32()
+        let r = 0.7 + 2.3 * near * near
+        let a = 0.10 + 0.55 * near * near
+        let (x0, x1) = (std.f32.max(x - r - 1.0, 0.0).to_u64(), std.f32.min(x + r + 2.0, W.to_f32()).to_u64())
+        let (y0, y1) = (clamp(y - long, 0.0, H.to_f32()).to_u64(), clamp(y + r + 1.0, 0.0, H.to_f32()).to_u64())
+        for py in y0..y1 {
+            // Thin at the top, round at the bottom.
+            let u = clamp((py.to_f32() - y + long) / long, 0.0, 1.0)
+            let under = std.f32.max(py.to_f32() - y, 0.0)
+            let half = std.f32.max(r * r * u - under * under, 0.0).sqrt()
+            for px in x0..x1 {
+                let d = half + 0.5 - (px.to_f32() + 0.5 - x).abs()
+                if d > 0.0 { l.dot(px, py, Color { r: 0.50 + 0.45 * u, g: 0.02 + 0.10 * u * u, b: 0.07 + 0.12 * u * u }, std.f32.min(d, 1.0) * a * u) }
+            }
+        }
+    }
+}
+
+/// How far the lower edge of the curtain hangs below its line at `x`: slow waves, and drips with round ends.
+priv fn hang(x: f32, seed: u64, long: f32) -> f32 {
+    let v = 26.0 * std.f32.sin(x * 0.0061 + seed.to_f32()) + 15.0 * std.f32.sin(x * 0.0143 + 1.7 * seed.to_f32())
+    for i in 0..17u64 {
+        let at = (i.to_f32() + 0.2 + 0.6 * rand(i + seed * 40)) * 115.0
+        let r = 15.0 + 25.0 * rand(i + seed * 40 + 500)
+        let d = (x - at).abs() / r
+        let reach = long * (0.25 + 0.75 * rand(i + seed * 40 + 900))
+        if d < 1.0 { v += reach + r * (1.0 - d * d).sqrt() - r } else if d < 2.2 { let k = (2.2 - d) / 1.2; v += reach * 0.35 * k * k * k }
+    }
+    v
+}
+
+/// A sheet of blood that runs down over the picture. `u` runs from 0 to 1, and at 0.5 it covers all.
+pub fn curtain(mut l: Layer, u: f32, seed: u64) {
+    if u <= 0.0 || u >= 1.0 { return }
+    let (low, high) = (-330.0 + ramp(0.0, 0.5, u) * 1500.0, -330.0 + ramp(0.5, 1.0, u) * 1500.0)
+    for x in 0..W {
+        let bottom = low + hang(x.to_f32(), seed, 270.0)
+        // The end of the sheet: thin threads let go last.
+        let top = if u <= 0.5 { -400.0 } else { high - hang(x.to_f32() + 37.0, seed + 3, 210.0) + 110.0 }
+        let slope = clamp((hang(x.to_f32() + 2.0, seed, 270.0) - hang(x.to_f32() - 2.0, seed, 270.0)) / 9.0, -1.0, 1.0)
+        for y in clamp(top, 0.0, H.to_f32()).to_u64()..clamp(bottom + 1.0, 0.0, H.to_f32()).to_u64() {
+            let edge = std.f32.min(bottom - y.to_f32(), y.to_f32() + 1.0 - top)
+            let e = 1.0 - ramp(0.0, 46.0, edge)
+            let c = wet(slope * e, -0.75 * e, std.f32.max(1.0 - 0.6 * e * e, 0.1).sqrt(), .Blood)
+            let flat = Color { r: 0.78 + 0.05 * std.f32.sin(x.to_f32() * 0.004 + y.to_f32() * 0.006), g: 0.035, b: 0.095 }
+            l.dot(x, y, Color { r: mix(flat.r, c.r, e), g: mix(flat.g, c.g, e), b: mix(flat.b, c.b, e) }, std.f32.min(edge, 1.0))
+        }
+    }
+}
+
+/// A lying tube of glass, `w` long and `h` high, filled to `full` with blood.
+pub fn tube(mut l: Layer, x: f32, y: f32, w: f32, h: f32, full: f32, skin: Skin, t: f32, alpha: f32) {
+    vessel(mut l, x, y, w, h, full, skin, t, alpha, false)
+}
+
+/// The same tube, standing.
+pub fn vial(mut l: Layer, x: f32, y: f32, w: f32, h: f32, full: f32, skin: Skin, t: f32, alpha: f32) {
+    vessel(mut l, x, y, w, h, full, skin, t, alpha, true)
+}
+
+priv fn vessel(mut l: Layer, x: f32, y: f32, w: f32, h: f32, full: f32, skin: Skin, t: f32, alpha: f32, up: bool) {
+    if alpha <= 0.0 { return }
+    let (long, r) = if up { (h, w / 2.0) } else { (w, h / 2.0) }
+    for py in clamp(y - 2.0, 0.0, 1079.0).to_u64()..clamp(y + h + 2.0, 0.0, 1080.0).to_u64() {
+        for px in clamp(x - 2.0, 0.0, 1919.0).to_u64()..clamp(x + w + 2.0, 0.0, 1920.0).to_u64() {
+            let (fx, fy) = (px.to_f32() + 0.5 - x, py.to_f32() + 0.5 - y)
+            // `a` runs along the tube from its round end, `c` across it.
+            let (a, c) = if up { (h - fy, fx - r) } else { (fx, fy - r) }
+            let near = clamp(a, r, long - r)
+            let d = r - ((a - near) * (a - near) + c * c).sqrt()
+            if d < -0.5 { continue }
+            let cover = std.f32.min(d + 0.5, 1.0) * alpha
+            let q = clamp(c / r, -1.0, 1.0)
+            let rim = 1.0 - ramp(1.0, 4.5, d)
+            let shine = ramp(0.11, 0.0, (q + 0.58).abs()) * 0.20
+            l.dot(px, py, Color { r: 0.17 + 0.36 * rim + shine, g: 0.075 + 0.11 * rim + shine, b: 0.09 + 0.14 * rim + shine }, cover * (0.55 + 0.45 * rim))
+            // The blood sits a little inside the glass, and its front moves.
+            let (ir, b) = (r - 6.0, d - 6.0)
+            let front = 6.0 + (long - 12.0) * full + (if up { std.f32.sin(c * 0.05 + t * 7.0) * 3.0 } else { ir * ((1.0 - clamp(c / ir, -1.0, 1.0) * clamp(c / ir, -1.0, 1.0)).sqrt() - 1.0) * 0.6 }) * ramp(0.0, 0.02, full)
+            if full <= 0.0 || b < -0.5 || a > front + 0.5 { continue }
+            let v = clamp(c / ir, -1.0, 1.0)
+            let nz = std.f32.max(1.0 - v * v, 0.0).sqrt()
+            let col = if up { wet(v, 0.0, nz, skin) } else { wet(0.0, -v, nz, skin) }
+            let lip = 1.0 - ramp(0.0, 7.0, front - a)
+            l.dot(px, py, Color { r: col.r + 0.22 * lip, g: col.g + 0.12 * lip, b: col.b + 0.12 * lip }, std.f32.min(std.f32.min(b + 0.5, front - a + 0.5), 1.0) * alpha)
+        }
+    }
+}
+
+/// How far (x, y) lies inside a box with round corners. Below 0 it is outside.
+pub fn inside(x: f32, y: f32, x0: f32, y0: f32, w: f32, h: f32, r: f32) -> f32 {
+    let dx = std.f32.max(std.f32.max(x0 + r - x, x - x0 - w + r), 0.0)
+    let dy = std.f32.max(std.f32.max(y0 + r - y, y - y0 - h + r), 0.0)
+    let edge = std.f32.min(std.f32.min(x - x0, x0 + w - x), std.f32.min(y - y0, y0 + h - y))
+    if dx > 0.0 && dy > 0.0 { r - (dx * dx + dy * dy).sqrt() } else { edge }
+}
+
+/// Paints a box with round corners with `f`, which gets the place in the box.
+pub fn panel(mut l: Layer, x: f32, y: f32, w: f32, h: f32, r: f32, alpha: f32, f: |f32, f32| -> Color from {}) {
+    for py in clamp(y - 1.0, 0.0, 1079.0).to_u64()..clamp(y + h + 2.0, 0.0, 1080.0).to_u64() {
+        for px in clamp(x - 1.0, 0.0, 1919.0).to_u64()..clamp(x + w + 2.0, 0.0, 1920.0).to_u64() {
+            let (cx, cy) = (px.to_f32() + 0.5, py.to_f32() + 0.5)
+            let d = inside(cx, cy, x, y, w, h, r)
+            if d > -0.5 { l.dot(px, py, f(cx - x, cy - y), std.f32.min(d + 0.5, 1.0) * alpha) }
+        }
+    }
+}
+
+@inline priv fn four(p: [u8], q: [u8], k: u64, u: f32, v: f32) -> f32 { mix(mix(p[k].to_f32(), p[k + 4].to_f32(), u), mix(q[k].to_f32(), q[k + 4].to_f32(), u), v) / 255.0 }
+
+/// One picture of a recording, blue first, as FFmpeg sends it.
+pub const SHOT_W: u64 = 1920
+pub const SHOT_H: u64 = 1032
+
+/// The color at a place of the recording, mixed from the four dots around it.
+pub fn taken(raw: [u8], x: f32, y: f32) -> Color {
+    let (fx, fy) = (clamp(x - 0.5, 0.0, 1918.0), clamp(y - 0.5, 0.0, 1030.0))
+    let (ix, iy) = (fx.to_u64(), fy.to_u64())
+    let (u, v) = (fx - ix.to_f32(), fy - iy.to_f32())
+    let at = (iy * SHOT_W + ix) * 4
+    let p: [u8] = raw[at..at + 8]
+    let q: [u8] = raw[at + SHOT_W * 4..at + SHOT_W * 4 + 8]
+    Color { r: four(p, q, 2, u, v), g: four(p, q, 1, u, v), b: four(p, q, 0, u, v) }
+}

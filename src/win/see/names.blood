@@ -1,0 +1,236 @@
+/// Reads the names and places of buttons, boxes and links through Windows UI Automation.
+/// Each call can wait on another app, so this never runs on the thread that owns the hooks.
+namespace blood_rain.win
+
+@repr(C) @derive(Copy) priv struct Guid { a: u32, b: u16, c: u16, d: u64 }
+@repr(C) @derive(Copy) priv struct Variant { kind: u16, r1: u16, r2: u32, value: u64, more: u64 }
+
+/// COM methods are called by address. Each op here is one method shape, not one method.
+pub shareable extern service Com {
+    fn init(reserved: u64, how: u32) -> i32 = "CoInitializeEx";
+    fn uninit() = "CoUninitialize";
+    fn make(class: Guid, outer: u64, where_: u32, kind: Guid, mut out: u64) -> i32 = "CoCreateInstance";
+    fn free_text(p: u64) = "SysFreeString";
+    fn clear(mut v: Variant) -> i32 = "VariantClear";
+    @indirect fn plain(fp: u64, this: u64) -> i32;
+    @indirect fn set(fp: u64, this: u64, v: i32) -> i32;
+    @indirect fn get(fp: u64, this: u64, mut out: u64) -> i32;
+    @indirect fn get_int(fp: u64, this: u64, mut out: i32) -> i32;
+    @indirect fn get_rect(fp: u64, this: u64, mut out: Rect) -> i32;
+    @indirect fn get_value(fp: u64, this: u64, id: i32, mut out: Variant) -> i32;
+    @indirect fn from_window(fp: u64, this: u64, hwnd: u64, mut out: u64) -> i32;
+    @indirect fn at(fp: u64, this: u64, i: i32, mut out: u64) -> i32;
+    @indirect fn where_is(fp: u64, this: u64, id: i32, v: Variant, mut out: u64) -> i32;
+    @indirect fn join(fp: u64, this: u64, a: u64, b: u64, mut out: u64) -> i32;
+    @indirect fn find(fp: u64, this: u64, scope: i32, which: u64, cache: u64, mut out: u64) -> i32;
+}
+
+/// The address of method `i`, counted as in UIAutomationClient.h.
+priv fn method(this: u64, i: u64) -> u64 needs { std.Unsafe } {
+    std.ffi.Ptr.from_raw<u64>(std.ffi.Ptr.from_raw<u64>(this).read() + i * 8).read()
+}
+
+priv fn release(this: u64) needs { std.Unsafe, Com } { if this != 0 { let _ = Com.plain(method(this, 2), this) } }
+
+/// `all` finds every control that is on screen and enabled. `cache` lists what to fetch with each one.
+pub struct Names { automation: u64, all: u64, cache: u64 }
+
+pub fn Names.open() -> Option<Names> needs { std.Unsafe, Com } {
+    let _ = Com.init(0, 0)
+    let a: u64 = 0
+    let class = Guid { a: 0xE22AD333, b: 0xB25F, c: 0x460C, d: 0xC99573108105D083 }
+    let kind = Guid { a: 0x34723AFF, b: 0x0C9D, c: 0x49D0, d: 0x8ACDF82DB57A9698 }
+    if Com.make(class, 0, 1, kind, mut a) != 0 { return .None }
+    // A frozen app must not freeze us for longer than the controller waits.
+    let _ = Com.set(method(a, 61), a, 1000)
+    let _ = Com.set(method(a, 63), a, 1500)
+    let (cache, all) = (0u64, 0u64)
+    let _ = Com.get(method(a, 20), a, mut cache)
+    let _ = Com.get(method(a, 18), a, mut all)
+    if cache == 0 || all == 0 { return .None }
+    for id in PROPERTIES { let _ = Com.set(method(cache, 3), cache, id) }
+    // Values only, no live link to each control. Much faster.
+    let _ = Com.set(method(cache, 11), cache, 0)
+    all = both(a, all, is(a, OFFSCREEN, false))
+    all = both(a, all, is(a, ENABLED, true))
+    .Some(Names { automation: a, all, cache })
+}
+
+pub fn Names.close(n: Names) needs { std.Unsafe, Com } {
+    release(n.all)
+    release(n.cache)
+    release(n.automation)
+    Com.uninit()
+}
+
+priv const RUNTIME_ID: i32 = 30000
+priv const ENABLED: i32 = 30010
+priv const OFFSCREEN: i32 = 30022
+/// Runtime id, place, type, name, has the keyboard.
+priv const PROPERTIES: [i32; 5] = [30000, 30001, 30003, 30005, 30008]
+
+priv fn is(a: u64, id: i32, yes: bool) -> u64 needs { std.Unsafe, Com } {
+    let out: u64 = 0
+    let v = Variant { kind: 11, r1: 0, r2: 0, value: if yes { 0xFFFF } else { 0 }, more: 0 }
+    let _ = Com.where_is(method(a, 23), a, id, v, mut out)
+    out
+}
+
+priv fn both(a: u64, x: u64, y: u64) -> u64 needs { std.Unsafe, Com } {
+    let out: u64 = 0
+    let _ = Com.join(method(a, 25), a, x, y, mut out)
+    release(x)
+    release(y)
+    out
+}
+
+priv const MAX_TEXTS: u64 = 150
+
+/// The window itself comes first. Its menus and popups only add their controls.
+/// Also returns the control that has the keyboard, or 0.
+pub fn Names.read(n: Names, windows: Vec<u64>) -> (Vec<blood_rain.Control>, u64) needs { std.Unsafe, Com, Win32, Gdi } {
+    let out: Vec<blood_rain.Control> = Vec.new()
+    let texts: Vec<blood_rain.Control> = Vec.new()
+    let focus: u64 = 0
+    for i in 0..windows.len() {
+        let r = bounds(windows[i])
+        if i == 0 { out.push(control(windows[0], "window", title(windows[0]), r)) }
+        let root: u64 = 0
+        let found: u64 = 0
+        let _ = Com.from_window(method(n.automation, 6), n.automation, windows[i], mut root)
+        if root != 0 { let _ = Com.find(method(root, 8), root, 4, n.all, n.cache, mut found) }
+        release(root)
+        if found == 0 { continue }
+        let count: i32 = 0
+        let _ = Com.get_int(method(found, 3), found, mut count)
+        for k in 0..count {
+            let e: u64 = 0
+            let _ = Com.at(method(found, 4), found, k, mut e)
+            if e == 0 { continue }
+            let (kind, keys) = (0i32, 0i32)
+            let _ = Com.get_int(method(e, 53), e, mut kind)
+            let _ = Com.get_int(method(e, 58), e, mut keys)
+            let place = Rect { left: 0, top: 0, right: 0, bottom: 0 }
+            let _ = Com.get_rect(method(e, 75), e, mut place)
+            let word = kind_word(kind)
+            if (keys != 0 || !word.is_empty()) && middle_is_inside(place, r) {
+                let id = runtime_id(e)
+                if keys != 0 { focus = id }
+                let c = control(id, word, name(e), place)
+                if word == blood_rain.READ { texts.push(move c) } else { out.push(move c) }
+            }
+            release(e)
+        }
+        release(found)
+    }
+    // Plain text goes last. A label that only repeats the name of a control is left out.
+    let room = MAX_TEXTS
+    let controls = out.len()
+    for t in move texts {
+        if room == 0 { break }
+        let twice = t.name.is_empty()
+        for i in 1..controls { if out[i].name == t.name { twice = true; break } }
+        if !twice { room -= 1; out.push(move t) }
+    }
+    (out, focus)
+}
+
+/// The other open windows, front to back, for switching to.
+pub fn others(front: u64) -> Vec<blood_rain.Control> needs { Win32, Gdi } {
+    let out: Vec<blood_rain.Control> = Vec.new()
+    let h = Gdi.top(0)
+    for _ in 0..2000u64 {
+        if h == 0 || out.len() == MAX_OTHERS { break }
+        // Tool windows and windows that never take the keyboard are not places to work in.
+        if h != front && Gdi.visible(h) != 0 && Win32.look_of(h, -20) & 0x08000080 == 0 && Gdi.next(h, 4) == 0 {
+            let hidden: u32 = 0
+            let _ = Gdi.cloaked(h, 14, mut hidden, 4)
+            let name = title(h)
+            if hidden == 0 && !name.is_empty() { out.push(control(h, blood_rain.BEHIND, name, Rect { left: 0, top: 0, right: 0, bottom: 0 })) }
+        }
+        h = Gdi.next(h, 2)
+    }
+    out
+}
+
+priv const MAX_OTHERS: u64 = 20
+
+/// Types a person clicks, types into or reads. Panes and frames would only double the names.
+/// Empty for the rest.
+priv fn kind_word(kind: i32) -> str {
+    match kind {
+        50000 | 50031 => "button"
+        50001 => "calendar"
+        50002 => "checkbox"
+        50003 => "dropdown"
+        50004 => "box"
+        50005 => "link"
+        50007 | 50024 | 50029 => "item"
+        50011 => "menu item"
+        50013 => "option"
+        50015 | 50016 => "slider"
+        50019 => "tab"
+        50020 => blood_rain.READ
+        50030 => "page"
+        50035 => "column"
+        _ => ""
+    }
+}
+
+/// Clicks go to the middle, so a control scrolled half out of view must not count.
+priv fn middle_is_inside(a: Rect, r: Rect) -> bool {
+    if is_empty(a) { return false }
+    let (x, y) = (a.left + (a.right - a.left) / 2, a.top + (a.bottom - a.top) / 2)
+    x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+
+priv fn control(id: u64, kind: str, name: str, r: Rect) -> blood_rain.Control {
+    blood_rain.Control { id, kind: kind.clone(), name: name.clone(), x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top }
+}
+
+/// Browsers and apps built on one list no page until somebody has asked once, and then need a moment.
+/// True while that page is still missing, so the list is not worth using yet.
+pub fn page_missing(hwnd: u64, controls: Vec<blood_rain.Control>) -> bool needs { Win32 } {
+    let units: Vec<u16> = Vec.filled(64, 0)
+    let n = Win32.class(hwnd, mut units, 64)
+    if !text(units.slice(0, n.to_u64())).starts_with("Chrome_WidgetWin") { return false }
+    for c in controls { if c.kind == "page" { return false } }
+    true
+}
+
+priv fn title(hwnd: u64) -> str needs { Win32 } {
+    let units: Vec<u16> = Vec.filled(256, 0)
+    let n = Win32.title(hwnd, mut units, 256)
+    text(units.slice(0, n.to_u64()))
+}
+
+priv fn name(e: u64) -> str needs { std.Unsafe, Com } {
+    let p: u64 = 0
+    let _ = Com.get(method(e, 55), e, mut p)
+    if p == 0 { return "" }
+    // The length in bytes sits just before the text.
+    let n = std.num.min(std.ffi.Ptr.from_raw<u32>(p - 4).read().to_u64() / 2, 200)
+    let units: Vec<u16> = Vec.new()
+    for i in 0..n { units.push(std.ffi.Ptr.from_raw<u16>(p + i * 2).read()) }
+    Com.free_text(p)
+    text(units)
+}
+
+priv fn text(units: Vec<u16>) -> str { std.text.trim(std.sys.utf16_to_utf8(units) ?? "") }
+
+/// Windows names each live control with a short list of numbers. This folds them into one.
+@overflow(wrap)
+priv fn runtime_id(e: u64) -> u64 needs { std.Unsafe, Com } {
+    let v = Variant { kind: 0, r1: 0, r2: 0, value: 0, more: 0 }
+    let id: u64 = 14695981039346656037
+    let _ = Com.get_value(method(e, 12), e, RUNTIME_ID, mut v)
+    if v.kind == 0x2003 && v.value != 0 {
+        // SAFEARRAY: the data pointer is at 16 and the count at 24.
+        let data = std.ffi.Ptr.from_raw<u64>(v.value + 16).read()
+        for i in 0..std.ffi.Ptr.from_raw<u32>(v.value + 24).read().to_u64() {
+            id = (id ^ std.ffi.Ptr.from_raw<u32>(data + i * 4).read().to_u64()) * 1099511628211
+        }
+    }
+    let _ = Com.clear(mut v)
+    id
+}

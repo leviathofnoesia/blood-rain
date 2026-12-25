@@ -1,0 +1,187 @@
+/// Text of any alphabet on a picture. Finds a font that has each character, breaks lines, and keeps every finished
+/// letter, so that the same text costs almost nothing the second time.
+namespace blood_rain.letters
+
+/// `size` is the height of the letters in dots.
+@derive(Copy) pub struct Font { size: i32, bold: bool }
+
+/// `folder` has the fonts. `faces` has the same order as `NAMES`; one is `.None` until it is needed. `tried` is true for
+/// the ones that were read or are not there.
+pub struct Letters { folder: str, faces: Vec<Option<Face>>, tried: Vec<bool>, stamps: Map<u64, Stamp>, dots: Vec<u8> }
+
+/// A letter in its place. `x` is where its pen starts, from the left side of the text.
+@derive(Copy) priv struct Set { face: u64, glyph: u32, x: f32, line: u64 }
+
+/// A character on its way to its place. `rank` is its writing direction, as Unicode counts them.
+@derive(Copy) priv struct Sign { c: u32, face: u64, glyph: u32, wide: f32, rank: u8 }
+
+priv const NAMES: [str; 11] = ["segoeui.ttf", "segoeuib.ttf", "seguisym.ttf", "seguiemj.ttf", "msyh.ttc", "malgun.ttf", "YuGothM.ttc", "Nirmala.ttc", "LeelawUI.ttf", "ebrima.ttf", "simsunb.ttf"]
+priv const PLAIN: u64 = 0
+priv const NOTHING: Stamp = Stamp { left: 0, top: 0, w: 0, h: 0, at: 0 }
+priv const BOLD: u64 = 1
+/// So many bytes of finished letters are kept. Then it starts again.
+priv const MOST: u64 = 4000000
+/// A letter can start at each quarter of a dot, so that the gaps between letters look even.
+priv const STEPS: f32 = 4.0
+
+pub fn Letters.new(folder: str) -> Letters {
+    Letters { folder: folder.clone(), faces: [.None for _ in 0..NAMES.len()], tried: Vec.filled(NAMES.len(), false), stamps: Map.new(), dots: Vec.new() }
+}
+
+/// Reads the two fonts that nearly every text needs, so that the first text does not wait for them.
+pub fn Letters.warm(mut l: Letters) needs { std.sys.Fs } { for i in [PLAIN, BOLD] { l.read(i) } }
+
+priv fn Letters.read(mut l: Letters, i: u64) needs { std.sys.Fs } {
+    if l.tried[i] { return }
+    l.tried[i] = true
+    let data = std.sys.Fs.read("${l.folder}/${NAMES[i]}") catch { std.sys.IoError { .. } => return }
+    l.faces[i] = Face.new(move data)
+}
+
+/// The fonts that may have a character, best first.
+priv fn fonts_for(c: u32, bold: bool) -> Vec<u64> {
+    let first = if bold { BOLD } else { PLAIN }
+    if c < 0x900 { return [first, PLAIN, 2, 9] }
+    if c < 0xE00 { return [7, first] }
+    if (c >= 0xE00 && c < 0xF00) || (c >= 0x1780 && c < 0x1800) { return [8, first] }
+    if (c >= 0x1100 && c < 0x1200) || (c >= 0xAC00 && c < 0xD7B0) { return [5, 4] }
+    if (c >= 0x2E80 && c < 0xA000) || (c >= 0xF900 && c < 0xFB00) || (c >= 0xFF00 && c < 0xFFF0) { return [4, 6, 5] }
+    if c >= 0x20000 && c < 0x40000 { return [4, 10] }
+    if c >= 0x1F000 { return [3, 2] }
+    [first, 2, 3, 4, 9]
+}
+
+/// These choose a look or hold signs together, and are never seen themselves.
+priv fn is_silent(c: u32) -> bool { c < 32 || (c >= 0x200B && c <= 0x200F) || (c >= 0x202A && c <= 0x202E) || (c >= 0x2060 && c <= 0x206F) || (c >= 0xFE00 && c <= 0xFE0F) || c == 0xFEFF || (c >= 0x1F3FB && c <= 0x1F3FF) || c >= 0xE0000 }
+
+/// The characters of one line of the text, each with its font and width.
+priv fn Letters.signs(mut l: Letters, text: str, f: Font) -> Vec<Sign> needs { std.sys.Fs } {
+    let plain: Vec<u32> = Vec.with_capacity(text.len())
+    for ch in text.chars() { let c: u32 = ch; if c == 9 { plain.push(32) } else if !is_silent(c) { plain.push(c) } }
+    let out: Vec<Sign> = Vec.with_capacity(plain.len())
+    let size = f.size.to_f32()
+    for c in joined(plain) {
+        let sign = Sign { c, face: if f.bold { BOLD } else { PLAIN }, glyph: 0, wide: 0.5 * size, rank: ui.tokens.bidi_pack_class(ui.tokens.bidi_class(c), false) }
+        for i in fonts_for(c, f.bold) {
+            l.read(i)
+            if l.faces[i] is .Some(face) { let g = face.glyph(c); if g != 0 { sign.face = i; sign.glyph = g; sign.wide = face.advance(g) * size; break } }
+        }
+        if is_arabic_sign(c) { sign.wide = 0.0 }
+        out.push(sign)
+    }
+    out
+}
+
+/// A line may end after it.
+priv fn ends_word(a: u32, b: u32) -> bool { a == 32 || a == 45 || is_wide(a) || is_wide(b) }
+
+/// Chinese and Japanese are written without spaces.
+priv fn is_wide(c: u32) -> bool { c >= 0x2E80 && c < 0xAC00 && !(c >= 0x3001 && c <= 0x3002) }
+
+/// Puts every letter in its place, in lines of at most `wide` dots. Gives the width and the number of lines too.
+priv fn Letters.set(mut l: Letters, text: str, f: Font, wide: f32) -> (Vec<Set>, f32, u64) needs { std.sys.Fs } {
+    let out: Vec<Set> = Vec.new()
+    let (most, line) = (0.0f32, 0u64)
+    for part in std.text.split(text, "\n") {
+        let signs = l.signs(part, f)
+        let from: u64 = 0
+        loop {
+            // As many whole words as fit, or as many letters if one word is too long.
+            let (x, to, word) = (0.0f32, from, from)
+            while to < signs.len() && (signs[to].c == 32 || x + signs[to].wide <= wide || to == from) {
+                x += signs[to].wide
+                to += 1
+                if to < signs.len() && ends_word(signs[to - 1].c, signs[to].c) { word = to }
+            }
+            if to < signs.len() && word > from { to = word }
+            most = std.num.max(most, set_line(signs, from, to, line, mut out))
+            line += 1
+            from = to
+            if from >= signs.len() { break }
+        }
+    }
+    (out, most, line)
+}
+
+/// Sets one line and gives its width without the spaces at its end. Arabic and Hebrew go from right to left, numbers
+/// and other words in them do not.
+priv fn set_line(signs: Vec<Sign>, from: u64, to: u64, line: u64, mut out: Vec<Set>) -> f32 {
+    let (x, end) = (0.0f32, 0.0f32)
+    for i in order(signs, from, to) {
+        let s = signs[i]
+        if s.c != 32 { out.push(Set { face: s.face, glyph: s.glyph, x, line }) }
+        x += s.wide
+        if s.c != 32 { end = x }
+    }
+    end
+}
+
+/// The characters of a line from left to right.
+priv fn order(signs: Vec<Sign>, from: u64, to: u64) -> Vec<u64> {
+    let plain: Vec<u64> = [i for i in from..to]
+    let ranks: Vec<u8> = [signs[i].rank for i in from..to]
+    if !ranks.contains(ui.tokens.BIDI_R) && !ranks.contains(ui.tokens.BIDI_AL) { return plain }
+    // The first letter decides which way the whole line goes.
+    let first = ui.tokens.BIDI_L
+    for r in ranks { if r == ui.tokens.BIDI_L || r == ui.tokens.BIDI_R || r == ui.tokens.BIDI_AL { first = r; break } }
+    ui.tokens.bidi_resolve_implicit_in_place(mut ranks, first != ui.tokens.BIDI_L)
+    let runs: Vec<ui.tokens.BidiRun> = Vec.new()
+    ui.tokens.bidi_coalesce_and_reorder(ranks, mut runs)
+    let out: Vec<u64> = Vec.with_capacity(to - from)
+    for r in runs { for i in 0..r.len { out.push(from + if r.is_rtl() { r.start + r.len - 1 - i } else { r.start + i }) } }
+    out
+}
+
+/// How far apart the lines are, and how far the line of writing is below the top of its line.
+priv fn Letters.lines(l: Letters, f: Font) -> (i32, i32) {
+    let size = f.size.to_f32()
+    if l.faces[PLAIN] is .Some(face) { return (((face.up + face.down) * size).to_i32(), (face.up * size + 0.5).to_i32()) }
+    (f.size * 4 / 3, f.size)
+}
+
+/// The width and height of a text that wraps at `wide` dots.
+pub fn Letters.measure(mut l: Letters, text: str, f: Font, wide: i32) -> (i32, i32) needs { std.sys.Fs } {
+    if text.is_empty() { return (0, 0) }
+    let (_, most, lines) = l.set(text, f, wide.to_f32())
+    let (step, _) = l.lines(f)
+    (std.f32.ceil(most).to_i32(), lines.to_i32() * step)
+}
+
+/// Writes a text with its top left corner at `x`, `y`. It wraps at `wide` dots, and what lies outside the picture is left out.
+pub fn Letters.write(mut l: Letters, mut p: blood_rain.Picture, text: str, f: Font, x: i32, y: i32, wide: i32, colour: u32) needs { std.sys.Fs } {
+    let (all, _, _) = l.set(text, f, wide.to_f32())
+    let (step, deep) = l.lines(f)
+    for s in all {
+        let place = x.to_f32() + s.x
+        let left = std.f32.floor(place)
+        let part = ((place - left) * STEPS).to_u32()
+        let stamp = l.stamp(s.face, s.glyph, f.size, part)
+        l.press(mut p, stamp, left.to_i32(), y + s.line.to_i32() * step + deep, colour)
+    }
+}
+
+/// A finished letter, from the ones that are kept or a new one.
+priv fn Letters.stamp(mut l: Letters, face: u64, glyph: u32, size: i32, part: u32) -> Stamp {
+    let key = face << 48 | glyph.to_u64() << 24 | size.to_u64() << 4 | part.to_u64()
+    if l.stamps.contains(key) { return l.stamps.get(key) ?? NOTHING }
+    if l.dots.len() > MOST { l.stamps = Map.new(); l.dots = Vec.new() }
+    let .Some(f) = l.faces[face] else { return NOTHING }
+    let scale = size.to_f32() / f.units
+    // Small letters look sharp if their height is a whole number of dots.
+    let high = f.x_height * size.to_f32()
+    let tall = if face <= BOLD && high >= 1.0 { scale * std.f32.floor(high + 0.5) / high } else { scale }
+    let s = f.stamp(glyph, scale, tall, part.to_f32() / STEPS, mut l.dots)
+    l.stamps.insert(key, s)
+    s
+}
+
+priv fn Letters.press(l: Letters, mut p: blood_rain.Picture, s: Stamp, x: i32, y: i32, colour: u32) {
+    for row in 0..s.h {
+        let py = y + s.top + row.to_i32()
+        if py < 0 || py >= p.h.to_i32() { continue }
+        for col in 0..s.w {
+            let px = x + s.left + col.to_i32()
+            if px >= 0 && px < p.w.to_i32() { p.tint(py.to_u64() * p.w + px.to_u64(), l.dots[s.at + row * s.w + col].to_u32(), colour) }
+        }
+    }
+}

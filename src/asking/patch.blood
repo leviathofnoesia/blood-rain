@@ -1,0 +1,115 @@
+/// Things that were found on a picture: if they are still there, where they went, and how to leave them out.
+namespace blood_rain
+
+/// A thing on the desktop: its middle, its size, and how far apart the 11 by 11 dots are that stand for it.
+@derive(Copy) pub struct Patch { at: Spot, w: i32, h: i32, step: i32 }
+
+/// The dots cover most of a thing that is `w` wide and `h` high. If they lay close together in the middle, a thing that changes its colour around an eye would look the same.
+pub fn Patch.of(at: Spot, w: f64, h: f64) -> Patch { Patch { at, w: w.to_i32(), h: h.to_i32(), step: std.num.clamp((std.num.min(w, h) * 0.08).to_i32(), 3, 12) } }
+
+/// True if the thing at a spot of `p` still looks the same in a newer picture. The person's pointer may
+/// have come to lie on it, so not every dot has to match.
+pub fn Picture.still_there(p: Picture, now: Picture, at: Patch) -> bool {
+    let (same, all) = p.compare(now, at)
+    all > 0 && same * 3 >= all * 2
+}
+
+/// True if nothing at all changed around a spot. Another thing that looks much the same may be there now, a little to the side.
+pub fn Picture.untouched(p: Picture, now: Picture, at: Patch) -> bool {
+    let (same, all) = p.compare(now, at)
+    same == all
+}
+
+/// How far a thing may have moved between the two pictures, and how finely it is looked for.
+priv const FAR: i32 = 48
+priv const STRIDE: i32 = 4
+
+/// Where the thing at a spot of `p` is in a newer picture. `.None` if it is gone.
+pub fn Picture.follow(p: Picture, now: Picture, thing: Patch) -> Option<Spot> {
+    if p.still_there(now, thing) { return .Some(thing.at) }
+    let (best, most) = (thing.at, 0u64)
+    for (reach, stride) in [(FAR, STRIDE), (STRIDE - 1, 1i32)] {
+        let middle = best
+        for dy in -reach / stride..=reach / stride {
+            for dx in -reach / stride..=reach / stride {
+                let to = Spot { x: middle.x + dx * stride, y: middle.y + dy * stride }
+                let same = p.compare_moved(now, thing, to, most)
+                if same > most { most = same; best = to }
+            }
+        }
+        if most == 0 { return .None }
+    }
+    if most * 3 >= SAMPLES * 2 { .Some(best) } else { .None }
+}
+
+/// The number of dots that `compare_moved` looks at.
+priv const SAMPLES: u64 = 121
+
+/// How many dots of the thing in `p` are the same around `to` in `now`. It gives 0 as soon as they cannot be more than `most`, or half of all.
+priv fn Picture.compare_moved(p: Picture, now: Picture, thing: Patch, to: Spot, most: u64) -> u64 {
+    let (from, k) = (thing.at, thing.step)
+    let (same, left) = (0u64, SAMPLES)
+    let least = std.num.max(most, SAMPLES / 2)
+    for dy in -5..=5i32 {
+        for dx in -5..=5i32 {
+            if p.dot(from.x + dx * k, from.y + dy * k) is .Some(a) { if now.dot(to.x + dx * k, to.y + dy * k) is .Some(b) { if alike(a, b) { same += 1 } } }
+            left -= 1
+        }
+        if same + left <= least { return 0 }
+    }
+    same
+}
+
+/// How many dots around a spot are the same in both pictures, and how many were compared.
+priv fn Picture.compare(p: Picture, now: Picture, thing: Patch) -> (u64, u64) {
+    let Patch { at, step, .. } = thing
+    let (same, all) = (0u64, 0u64)
+    for dy in -5..=5i32 {
+        for dx in -5..=5i32 {
+            let (x, y) = (at.x + dx * step, at.y + dy * step)
+            let (Some(a), Some(b)) = (p.dot(x, y), now.dot(x, y)) else { continue }
+            all += 1
+            if alike(a, b) { same += 1 }
+        }
+    }
+    (same, all)
+}
+
+/// The colour at a spot of the desktop.
+priv fn Picture.dot(p: Picture, x: i32, y: i32) -> Option<u32> {
+    let (px, py) = (x.to_i64() - p.x.to_i64(), y.to_i64() - p.y.to_i64())
+    if px < 0 || py < 0 || px >= p.w.to_i64() || py >= p.h.to_i64() { return .None }
+    .Some(p.pixels[py.to_u64() * p.w + px.to_u64()])
+}
+
+/// A box around a thing on `p`, a little larger than the thing.
+priv fn Picture.about(p: Picture, thing: Patch) -> Area {
+    let (w, h) = (thing.w * 6 / 5 + 4, thing.h * 6 / 5 + 4)
+    let (x, y) = (thing.at.x - p.x - w / 2, thing.at.y - p.y - h / 2)
+    let (l, t) = (std.num.clamp(x, 0, p.w.to_i32()), std.num.clamp(y, 0, p.h.to_i32()))
+    let (r, b) = (std.num.clamp(x + w, l, p.w.to_i32()), std.num.clamp(y + h, t, p.h.to_i32()))
+    Area { x: l.to_u64(), y: t.to_u64(), w: (r - l).to_u64(), h: (b - t).to_u64() }
+}
+
+/// Paints over a thing with what is left and right of it. The result puts it back with `restore`.
+pub fn Picture.cover(mut p: Picture, thing: Patch) -> Picture {
+    let k = p.about(thing)
+    let old = p.cut(k)
+    for y in k.y..k.y + k.h {
+        let (from, to) = (y * p.w + std.num.max(k.x, 1) - 1, y * p.w + std.num.min(k.x + k.w, p.w - 1))
+        let (a, b) = (p.pixels[from], p.pixels[to])
+        for x in 0..k.w {
+            let u = (x * 256 / k.w).to_u32()
+            let c: u32 = 0
+            for s in [0u32, 8, 16] { c |= (((a >> s & 255) * (256 - u) + (b >> s & 255) * u) >> 8) << s }
+            p.pixels[y * p.w + k.x + x] = c
+        }
+    }
+    old
+}
+
+/// Puts back a part that `cut` or `cover` took from `p`.
+pub fn Picture.restore(mut p: Picture, part: Picture) {
+    let (x, y) = ((part.x - p.x).to_u64(), (part.y - p.y).to_u64())
+    for i in 0..part.h { let _ = std.slice.copy_from(mut p.pixels.slice_mut((y + i) * p.w + x, (y + i) * p.w + x + part.w), part.pixels.view_of()[i * part.w..(i + 1) * part.w]) }
+}

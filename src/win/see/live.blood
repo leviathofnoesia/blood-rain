@@ -1,0 +1,242 @@
+/// A live copy of the whole desktop. Windows hands over only what changed, on every screen, as it changes.
+namespace blood_rain.win
+
+@repr(C) @derive(Copy) priv struct OutputInfo { n0: u64, n1: u64, n2: u64, n3: u64, n4: u64, n5: u64, n6: u64, n7: u64, place: Rect, attached: i32, turn: u32, monitor: u64 }
+@repr(C) @derive(Copy) priv struct FrameInfo { shown: i64, pointer: i64, frames: u32, merged: i32, hidden: i32, px: i32, py: i32, pv: i32, notes: u32, shape: u32 }
+@repr(C) @derive(Copy) priv struct TextureInfo { w: u32, h: u32, mips: u32, count: u32, format: u32, samples: u32, quality: u32, usage: u32, bind: u32, cpu: u32, misc: u32 }
+@repr(C) @derive(Copy) priv struct Mapped { data: u64, row: u32, depth: u32 }
+@repr(C) @derive(Copy) priv struct Block { left: u32, top: u32, front: u32, right: u32, bottom: u32, back: u32 }
+/// A part that moved from `x`, `y` to `to`.
+@repr(C) @derive(Copy) priv struct Shift { x: i32, y: i32, to: Rect }
+
+pub shareable extern service Frames {
+    fn factory(kind: Guid, mut out: u64) -> i32 = "CreateDXGIFactory1";
+    fn device(adapter: u64, how: u32, software: u64, flags: u32, levels: u64, n: u32, version: u32, mut device: u64, level: u64, mut context: u64) -> i32 = "D3D11CreateDevice";
+    fn copy_out(@ptr mut to: [u32], from: u64, bytes: u64) = "RtlMoveMemory";
+    @indirect fn nth(fp: u64, this: u64, i: u32, mut out: u64) -> i32;
+    @indirect fn info(fp: u64, this: u64, mut out: OutputInfo) -> i32;
+    @indirect fn cast(fp: u64, this: u64, kind: Guid, mut out: u64) -> i32;
+    @indirect fn duplicate(fp: u64, this: u64, device: u64, mut out: u64) -> i32;
+    @indirect fn next(fp: u64, this: u64, ms: u32, mut info: FrameInfo, mut out: u64) -> i32;
+    @indirect fn dirty(fp: u64, this: u64, size: u32, @ptr mut out: [Rect], mut used: u32) -> i32;
+    @indirect fn moved(fp: u64, this: u64, size: u32, @ptr mut out: [Shift], mut used: u32) -> i32;
+    @indirect fn texture(fp: u64, this: u64, info: TextureInfo, start: u64, mut out: u64) -> i32;
+    @indirect fn copy(fp: u64, this: u64, to: u64, sub: u32, x: u32, y: u32, z: u32, from: u64, from_sub: u32, what: Block);
+    @indirect fn map(fp: u64, this: u64, texture: u64, sub: u32, how: u32, flags: u32, mut out: Mapped) -> i32;
+    @indirect fn unmap(fp: u64, this: u64, texture: u64, sub: u32);
+}
+
+/// One screen. `turn` is how it is rotated: 1 is not, then a quarter more clockwise each. The whole newest frame stays on
+/// the graphics card in `kept`. Only what changed goes through `staging`, because the way from the card is slow. `due` lists what did not come yet.
+priv struct Pane { place: Rect, turn: u32, device: u64, context: u64, feed: u64, kept: u64, staging: u64, fresh: bool, due: Vec<Rect> }
+
+/// `desk` is as old as the last `refresh`. `ok` is false while Windows gives no frames, such as when the PC is locked. `stale` until everything
+/// has been copied once after the last change.
+pub struct Live { panes: Vec<Pane>, desk: blood_rain.Picture, ok: bool, retry_at: u64, stale: bool, changed_at: u64 }
+
+priv const RETRY_MS: u64 = 500
+/// The list of changed parts that Windows gives is sometimes not complete. So once nothing has changed for
+/// this long, everything is copied.
+priv const CALM_MS: u64 = 40
+
+pub fn Live.new() -> Live {
+    Live { panes: Vec.new(), desk: blood_rain.Picture { x: 0, y: 0, w: 0, h: 0, pixels: Vec.new() }, ok: false, retry_at: 0, stale: false, changed_at: 0 }
+}
+
+pub fn Live.close(mut l: Live) needs { std.Unsafe, Com } {
+    for p in l.panes { for x in [p.staging, p.kept, p.feed, p.context, p.device] { release(x) } }
+    l.panes.clear()
+    l.ok = false
+}
+
+priv fn Live.open(mut l: Live) needs { std.Unsafe, Win32, Com, Frames } {
+    l.close()
+    let (x, y, w, h) = (Win32.metric(76), Win32.metric(77), Win32.metric(78).to_u64(), Win32.metric(79).to_u64())
+    l.desk = blood_rain.Picture { x, y, w, h, pixels: Vec.filled(w * h, 0) }
+    let factory: u64 = 0
+    if Frames.factory(Guid { a: 0x770AAE78, b: 0xF26F, c: 0x4DBA, d: 0x87B3D1833C2529A8 }, mut factory) != 0 { return }
+    for a in 0..8u32 {
+        let card: u64 = 0
+        if Frames.nth(method(factory, 12), factory, a, mut card) != 0 { break }
+        for i in 0..16u32 {
+            let output: u64 = 0
+            if Frames.nth(method(card, 7), card, i, mut output) != 0 { break }
+            if pane(card, output) is .Some(p) { l.panes.push(p) }
+            release(output)
+        }
+        release(card)
+    }
+    release(factory)
+    l.ok = !l.panes.is_empty()
+}
+
+priv fn pane(card: u64, output: u64) -> Option<Pane> needs { std.Unsafe, Com, Frames } {
+    let none = Rect { left: 0, top: 0, right: 0, bottom: 0 }
+    let info = OutputInfo { n0: 0, n1: 0, n2: 0, n3: 0, n4: 0, n5: 0, n6: 0, n7: 0, place: none, attached: 0, turn: 0, monitor: 0 }
+    if Frames.info(method(output, 7), output, mut info) != 0 || info.attached == 0 { return .None }
+    let (device, context, better, feed, staging) = (0u64, 0u64, 0u64, 0u64, 0u64)
+    if Frames.device(card, 0, 0, 0x20, 0, 0, 7, mut device, 0, mut context) != 0 { return .None }
+    let _ = Frames.cast(method(output, 0), output, Guid { a: 0x00CDDEA8, b: 0x939B, c: 0x4B83, d: 0xCC66662285A640A3 }, mut better)
+    if better != 0 { let _ = Frames.duplicate(method(better, 22), better, device, mut feed) }
+    release(better)
+    let turn = std.num.max(info.turn, 1)
+    let (w, h) = ((info.place.right - info.place.left).to_u32(), (info.place.bottom - info.place.top).to_u32())
+    let (kept, staging) = if feed == 0 { (0u64, 0u64) } else if turn % 2 == 0 { textures(device, h, w) } else { textures(device, w, h) }
+    if staging == 0 { for x in [kept, feed, context, device] { release(x) }; return .None }
+    .Some(Pane { place: info.place, turn, device, context, feed, kept, staging, fresh: true, due: Vec.new() })
+}
+
+/// Room for a frame on the card, and room that the processor can read. Both are 0 if there is none.
+priv fn textures(device: u64, w: u32, h: u32) -> (u64, u64) needs { std.Unsafe, Com, Frames } {
+    let (kept, staging) = (0u64, 0u64)
+    let want = TextureInfo { w, h, mips: 1, count: 1, format: 87, samples: 1, quality: 0, usage: 0, bind: 8, cpu: 0, misc: 0 }
+    let _ = Frames.texture(method(device, 5), device, want, 0, mut kept)
+    if kept == 0 { return (0, 0) }
+    let _ = Frames.texture(method(device, 5), device, TextureInfo { usage: 3, bind: 0, cpu: 0x20000, ..want }, 0, mut staging)
+    if staging == 0 { release(kept); return (0, 0) }
+    (kept, staging)
+}
+
+/// Takes in new frames for `ms`. True if anything on any screen changed.
+pub fn Live.watch(mut l: Live, ms: u64) -> bool needs { std.tasks.Tasks, std.Unsafe, Win32, Com, Frames } {
+    let end = Win32.ticks() + ms
+    if !l.ok && Win32.ticks() >= l.retry_at {
+        l.open()
+        l.retry_at = Win32.ticks() + RETRY_MS
+    }
+    let news = false
+    loop {
+        let now = Win32.ticks()
+        // Windows wakes us for a frame on the screen we wait for, so take short turns.
+        let left = if end > now { std.num.min(end - now, 8).to_u32() } else { 0 }
+        for i in 0..l.panes.len() {
+            if l.take(i, left) is .Some(n) { news = news || n } else { l.close(); break }
+        }
+        if l.calm_down() { news = true }
+        if now >= end { return news }
+        if l.panes.is_empty() { Win32.sleep(8) }
+    }
+}
+
+/// Waits up to `ms` for one new frame. True if anything on any screen changed.
+pub fn Live.next(mut l: Live, ms: u32) -> bool needs { std.tasks.Tasks, std.Unsafe, Win32, Com, Frames } {
+    if !l.ok { return l.watch(ms.to_u64()) }
+    let news = false
+    for i in 0..l.panes.len() {
+        if l.take(i, if i == 0 { ms } else { 0 }) is .Some(n) { news = news || n } else { l.close(); break }
+    }
+    l.calm_down() || news
+}
+
+/// Copies everything once, after a change. True if it did.
+priv fn Live.calm_down(mut l: Live) -> bool needs { std.tasks.Tasks, std.Unsafe, Win32, Frames } {
+    if !l.stale || Win32.ticks() < l.changed_at + CALM_MS { return false }
+    l.stale = false
+    for p in mut l.panes { p.due = [whole(p)] }
+    true
+}
+
+/// All of a screen, before it is turned.
+priv fn whole(p: Pane) -> Rect {
+    let (w, h) = (p.place.right - p.place.left, p.place.bottom - p.place.top)
+    if p.turn % 2 == 0 { Rect { left: 0, top: 0, right: h, bottom: w } } else { Rect { left: 0, top: 0, right: w, bottom: h } }
+}
+
+/// Copies what changed on one screen. `.None` if its feed is lost and must be opened again.
+priv fn Live.take(mut l: Live, i: u64, ms: u32) -> Option<bool> needs { std.tasks.Tasks, std.Unsafe, Win32, Com, Frames } {
+    let p = l.panes[i].clone()
+    let info = FrameInfo { shown: 0, pointer: 0, frames: 0, merged: 0, hidden: 0, px: 0, py: 0, pv: 0, notes: 0, shape: 0 }
+    let resource: u64 = 0
+    let got = Frames.next(method(p.feed, 8), p.feed, ms, mut info, mut resource)
+    // Nothing new within the time given.
+    if bits(got) == 0x887A0027 { return .Some(false) }
+    if got != 0 { return .None }
+    let parts: Vec<Rect> = Vec.new()
+    if p.fresh { parts.push(whole(p)) } else if info.shown != 0 {
+        let used: u32 = 0
+        let shifts: Vec<Shift> = Vec.filled(info.notes.to_u64() / 24 + 1, Shift { x: 0, y: 0, to: Rect { left: 0, top: 0, right: 0, bottom: 0 } })
+        if Frames.moved(method(p.feed, 10), p.feed, (shifts.len() * 24).to_u32(), mut shifts, mut used) == 0 { for k in 0..used.to_u64() / 24 { parts.push(shifts[k].to) } }
+        let dirty: Vec<Rect> = Vec.filled(info.notes.to_u64() / 16 + 1, Rect { left: 0, top: 0, right: 0, bottom: 0 })
+        if Frames.dirty(method(p.feed, 9), p.feed, (dirty.len() * 16).to_u32(), mut dirty, mut used) == 0 { for k in 0..used.to_u64() / 16 { parts.push(dirty[k]) } }
+    }
+    if p.fresh || info.shown != 0 {
+        l.stale = true
+        l.changed_at = Win32.ticks()
+        let texture: u64 = 0
+        let _ = Frames.cast(method(resource, 0), resource, Guid { a: 0x6F15AAF2, b: 0xD208, c: 0x4E89, d: 0x9C4FD3359548B49A }, mut texture)
+        Frames.copy(method(p.context, 46), p.context, p.kept, 0, 0, 0, 0, texture, 0, block(whole(p)))
+        release(texture)
+        for r in parts { if !l.panes[i].due.contains(r) { l.panes[i].due.push(r) } }
+        if l.panes[i].due.len() > MOST_DUE { l.panes[i].due = [whole(p)] }
+        l.panes[i].fresh = false
+    }
+    release(resource)
+    let _ = Com.plain(method(p.feed, 14), p.feed)
+    .Some(!parts.is_empty())
+}
+
+/// More parts than this are not worth a list.
+priv const MOST_DUE: u64 = 16
+
+/// Brings `desk` up to date. While a model on this PC thinks, nobody should call this: on a page that always moves, copying each frame made the model a third slower.
+pub fn Live.refresh(mut l: Live) needs { std.tasks.Tasks, std.Unsafe, Frames } {
+    for i in 0..l.panes.len() { l.fetch(i, std.mem.take(mut l.panes[i].due)) }
+}
+
+priv fn block(r: Rect) -> Block { Block { left: r.left.to_u32(), top: r.top.to_u32(), front: 0, right: r.right.to_u32(), bottom: r.bottom.to_u32(), back: 1 } }
+
+/// Brings parts of the kept frame from the card to their places on the desktop.
+priv fn Live.fetch(mut l: Live, i: u64, parts: Vec<Rect>) needs { std.tasks.Tasks, std.Unsafe, Frames } {
+    if parts.is_empty() { return }
+    let p = l.panes[i].clone()
+    for r in parts { Frames.copy(method(p.context, 46), p.context, p.staging, 0, r.left.to_u32(), r.top.to_u32(), 0, p.kept, 0, block(r)) }
+    let m = Mapped { data: 0, row: 0, depth: 0 }
+    if Frames.map(method(p.context, 14), p.context, p.staging, 0, 1, 0, mut m) != 0 { return }
+    for r in parts { if p.turn == 1 { l.paste(p, r, m) } else { l.paste_turned(p, r, m) } }
+    Frames.unmap(method(p.context, 15), p.context, p.staging, 0)
+}
+
+/// This many rows go to one core. One core is enough for small parts.
+priv const COPY_ROWS: u64 = 96
+
+/// Puts one part in its place on the desktop.
+priv fn Live.paste(mut l: Live, p: Pane, r: Rect, m: Mapped) needs { std.tasks.Tasks, std.Unsafe, Frames } {
+    let (x, y) = ((p.place.left - l.desk.x + r.left).to_u64(), (p.place.top - l.desk.y + r.top).to_u64())
+    let (wide, n, high) = (l.desk.w, (r.right - r.left).to_u64(), (r.bottom - r.top).to_u64())
+    let (from, row) = (m.data + r.top.to_u64() * m.row.to_u64() + r.left.to_u64() * 4, m.row.to_u64())
+    std.tasks.par_for_chunks_mut(mut l.desk.pixels.slice_mut(y * wide, (y + high) * wide), COPY_ROWS * wide) { i, rows =>
+        for k in 0..rows.len() / wide { Frames.copy_out(mut rows[k * wide + x..k * wide + x + n], from + (i * COPY_ROWS + k) * row, n * 4) }
+    }
+}
+
+/// The same for a screen that is rotated, the way the person sees it.
+priv fn Live.paste_turned(mut l: Live, p: Pane, r: Rect, m: Mapped) needs { std.Unsafe, Frames } {
+    let (ox, oy) = ((p.place.left - l.desk.x).to_u64(), (p.place.top - l.desk.y).to_u64())
+    let (w, h) = ((p.place.right - p.place.left).to_u64(), (p.place.bottom - p.place.top).to_u64())
+    let n = (r.right - r.left).to_u64()
+    let line: Vec<u32> = Vec.filled(n, 0)
+    for y in r.top.to_u64()..r.bottom.to_u64() {
+        Frames.copy_out(mut line, m.data + y * m.row.to_u64() + r.left.to_u64() * 4, n * 4)
+        for k in 0..n {
+            let x = r.left.to_u64() + k
+            let (sx, sy) = if p.turn == 2 { (w - 1 - y, x) } else if p.turn == 3 { (w - 1 - x, h - 1 - y) } else { (y, h - 1 - x) }
+            l.desk.pixels[(oy + sy) * l.desk.w + ox + sx] = line[k]
+        }
+    }
+}
+
+/// The part of the desktop that covers all the windows. `.None` if there is no picture now.
+pub fn Live.crop(mut l: Live, windows: Vec<u64>) -> Option<blood_rain.Picture> needs { std.tasks.Tasks, std.Unsafe, Gdi, Frames } {
+    if !l.ok || windows.is_empty() { return .None }
+    l.refresh()
+    let d = Rect { left: l.desk.x, top: l.desk.y, right: l.desk.x + l.desk.w.to_i32(), bottom: l.desk.y + l.desk.h.to_i32() }
+    let all = Rect { left: d.right, top: d.bottom, right: d.left, bottom: d.top }
+    for h in windows {
+        let r = bounds(h)
+        if is_empty(r) { continue }
+        all = Rect { left: std.num.min(all.left, r.left), top: std.num.min(all.top, r.top), right: std.num.max(all.right, r.right), bottom: std.num.max(all.bottom, r.bottom) }
+    }
+    all = Rect { left: std.num.max(all.left, d.left), top: std.num.max(all.top, d.top), right: std.num.min(all.right, d.right), bottom: std.num.min(all.bottom, d.bottom) }
+    if is_empty(all) { return .None }
+    .Some(l.desk.cut(blood_rain.Area { x: (all.left - d.left).to_u64(), y: (all.top - d.top).to_u64(), w: (all.right - all.left).to_u64(), h: (all.bottom - all.top).to_u64() }))
+}
