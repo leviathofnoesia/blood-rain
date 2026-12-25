@@ -79,7 +79,8 @@ fn start() -> u8 needs { std.sys.Stdio, blood_rain.win.Programs, Paper, Senses, 
     // `ui` works only on the first thread. The session and its hooks share the other one.
     scope {
         let work = fork { prepare_and_live(words, alone, fonts, pages, answers, parts, pressed) }
-        if alone && words.is_empty() { let _ = blood_rain.win.show_welcome(pages, answers) }
+        // Closed before all was ready, so the person does not want it now. What we started ends with us.
+        if alone && words.is_empty() && !blood_rain.win.show_welcome(pages, answers) { blood_rain.win.Win32.exit(0) }
         if answers.try_recv() is .Ok(a) { if a is .Change { start_again() } }
         blood_rain.win.show_parts(parts, pressed)
         code = std.tasks.Task.join_ok(move work)

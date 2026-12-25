@@ -67,7 +67,7 @@ priv fn Models.open_eyes(mut m: Models, pages: std.sync.Channel<blood_rain.win.P
         }
         while done.load(.Acquire) == 0 {
             while tell.try_recv() is .Ok(d) { let _ = pages.send(.Wait { what: d.what, part: d.part, can_skip: window }) }
-            if answers.try_recv() is .Ok(x) { if x is .Skip || x is .Quit { skip.store(1, .Release) } }
+            if answers.try_recv() is .Ok(x) { if x is .Skip { skip.store(1, .Release) } }
             blood_rain.win.Win32.sleep(50)
         }
         trouble = std.tasks.Task.join_ok(move work)

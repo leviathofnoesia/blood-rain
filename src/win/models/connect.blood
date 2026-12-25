@@ -36,6 +36,7 @@ priv fn sign_in_codex(mut g: Guest, pages: std.sync.Channel<Page>) -> str needs 
                 .Account { is_in } => { if is_in { return "" }; g.say(CODEX_SIGN_IN) }
                 .Page { url } => { ask_to_sign_in(pages, "ChatGPT"); browse(url) }
                 .SignedIn { trouble } => return if trouble.is_empty() { "" } else { "The sign-in did not work: $trouble" }
+                .Done { trouble } => return g.says(trouble)
                 .Gone => return g.gone()
                 _ => {}
             }
@@ -48,14 +49,15 @@ priv fn try_guest(m: Model, maker: Maker, pages: std.sync.Channel<Page>) -> str 
     let g = Guest.open(m, maker) catch { std.sys.IoError { .. } => { browse(page); return "${maker.name()} is not on this PC yet. Install it from the page that just opened, and then choose it again." } }
     defer g.close()
     if maker == .Codex { let bad = sign_in_codex(mut g, pages); if !bad.is_empty() { return bad } }
-    g.ask("Call the rest tool now.", [])
+    let bad = g.ask("Call the rest tool now.", [])
+    if !bad.is_empty() { return bad }
     let text = ""
     loop {
         for t in g.hear() {
             match t {
                 .Text { piece } => text.push(piece)
                 .Gone => return g.gone()
-                .Done { trouble } => return if !trouble.is_empty() { "${maker.name()} says: $trouble" } else if text.contains("\"rest\"") { "" } else { "The model of ${maker.name()} did not call a tool when it was asked to." }
+                .Done { trouble } => return if !trouble.is_empty() { g.says(trouble) } else if text.contains("\"rest\"") { "" } else { "The model of ${maker.name()} did not call a tool when it was asked to." }
                 _ => {}
             }
         }

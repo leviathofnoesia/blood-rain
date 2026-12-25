@@ -9,7 +9,7 @@ pub enum Page {
     Ready { note: str, own: bool }
 }
 
-pub enum Choice { Use { url: str, model: str, key: str }, Skip, Change, Go, Quit }
+pub enum Choice { Use { url: str, model: str, key: str }, Skip, Change, Go }
 
 enum WelcomeMsg { Claude, ChatGpt, OpenKey, Back, More, Key(ui.FieldChange), Url(ui.FieldChange), Name(ui.FieldChange), Connect, Skip, Change, Go, Beat }
 
@@ -43,7 +43,7 @@ pub fn show_welcome(pages: std.sync.Channel<Page>, answers: std.sync.Channel<Cho
             if again { return true }
         }
         if ready && Win32.ticks() > s.until { return true }
-        if !open { if !ready { let _ = answers.send(.Quit) }; return ready }
+        if !open { return ready }
     }
 }
 
