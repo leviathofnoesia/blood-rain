@@ -9,7 +9,7 @@ priv enum Stage2 { Ask, Working, Done, Failed { why: str } }
 priv struct SetupState { removing: bool, old: str, stage: Stage2, desktop: bool, startup: bool, all: bool, go: bool, open: bool, close: bool, beat: Beat }
 
 /// Installs what `parcel` holds, once the person wants it. True if they want to open it now. Use it on the first thread.
-pub fn show_setup(parcel: Parcel) -> bool needs { std.Unsafe, std.sys.Env, std.sys.Fs, Win32, Com, Frames, Gpu, Ui, Tray, Programs, Shelf, ui.WindowHost } {
+pub fn show_setup(parcel: Parcel) -> bool needs { std.Unsafe, std.sys.Env, std.sys.Fs, Win32, Gdi, Com, Frames, Gpu, Ui, Tray, Programs, Shelf, ui.WindowHost } {
     let old = installed_version()
     let desktop = old.is_empty() || is_on_desktop()
     let s = SetupState { removing: false, old, stage: .Ask, desktop, startup: starts_with_windows(), all: false, go: false, open: false, close: false, beat: STILL }
@@ -17,7 +17,7 @@ pub fn show_setup(parcel: Parcel) -> bool needs { std.Unsafe, std.sys.Env, std.s
     s.open
 }
 
-pub fn show_uninstall() needs { std.Unsafe, std.sys.Env, std.sys.Fs, Win32, Gpu, Ui, Tray, Programs, Shelf, ui.WindowHost } {
+pub fn show_uninstall() needs { std.Unsafe, std.sys.Env, std.sys.Fs, Win32, Gdi, Gpu, Ui, Tray, Programs, Shelf, ui.WindowHost } {
     let s = SetupState { removing: true, old: installed_version(), stage: .Ask, desktop: false, startup: false, all: false, go: false, open: false, close: false, beat: STILL }
     run_setup(mut s, |s| uninstall(s.all))
     if s.stage is .Done { delete_us() }

@@ -51,6 +51,7 @@ One session never ends. Three parts run at the same time: the reflex (`standing.
 - Each renewal of the ChatGPT key makes the old one useless. So it has a file of its own (`chatgpt.txt`), which only `chatgpt.blood` writes, under a lock that all our programs share.
 - To test a sign-in without a person: point the three addresses in `chatgpt.blood` of a scratch copy at a small server, and let a script be the browser. The real page can be asked with `curl`: 302 to `/log-in` means that OpenAI takes our address, and 400 that it does not.
 - Without a graphics card one picture of a moving window takes so long that clicks no longer come through and the whole PC crawls. So `Beat.step` measures its own pace and stops everything when it is late.
+- A copy that still asks for a thinker has no drop next to the clock, so `is_running` does not know it. The setup closes the windows of the installed exe too (`close_windows`), or an update ends with "still in use".
 - The panel's drop beats at most every 66 ms and never while orders run. Each frame of ours is one for the eyes too, and `CALM_MS` needs 40 ms without any.
 - A guest stays open, because it needs a second to start. Each question starts from an empty conversation. An old question is dropped in about 35 ms, so one thread is enough.
 - `std.sys.Env` cannot be used in a forked thread, but `std.sys.Env.Snapshot` can. `blood check` does not find such worker errors, only `blood build` does.

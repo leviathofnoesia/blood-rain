@@ -47,6 +47,8 @@ pub shareable extern service Win32 {
     fn process_of(hwnd: u64, mut pid: u32) -> u32 = "GetWindowThreadProcessId";
     fn dpi_context(v: i64) -> i32 = "SetProcessDpiAwarenessContext";
     fn open_process(access: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess";
+    fn program_of(process: u64, how: u32, @ptr mut path: [u16], mut len: u32) -> i32 = "QueryFullProcessImageNameW";
+    fn us() -> u32 = "GetCurrentProcessId";
     fn open_token(process: u64, access: u32, mut token: u64) -> i32 = "OpenProcessToken";
     fn close(h: u64) -> i32 = "CloseHandle";
     fn class(hwnd: u64, @ptr mut out: [u16], max: i32) -> i32 = "GetClassNameW";

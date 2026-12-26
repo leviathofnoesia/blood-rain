@@ -5,7 +5,7 @@ namespace blood_rain.app
 priv const VOICE_URL: str = "wss://api.openai.com/v1/realtime?intent=transcription"
 priv const VOICE_MODEL: str = "gpt-realtime-whisper"
 
-bundle Install = { blood_rain.win.Tray, std.sys.Env, std.sys.Fs, std.sys.Process, std.Unsafe, blood_rain.win.Win32, blood_rain.win.Com, blood_rain.win.Frames, blood_rain.win.Gpu, blood_rain.win.Ui, blood_rain.win.Shelf, blood_rain.win.Programs, ui.WindowHost }
+bundle Install = { blood_rain.win.Tray, std.sys.Env, std.sys.Fs, std.sys.Process, std.Unsafe, blood_rain.win.Win32, blood_rain.win.Gdi, blood_rain.win.Com, blood_rain.win.Frames, blood_rain.win.Gpu, blood_rain.win.Ui, blood_rain.win.Shelf, blood_rain.win.Programs, ui.WindowHost }
 
 /// The setup program: the picture with its sound over the whole screen, and the window that comes out from behind it.
 fn install(parcel: blood_rain.win.Parcel) -> u8 needs { std.tasks.Tasks, Install } {

@@ -13,7 +13,7 @@ Package {
             "PeekMessageW", "PostThreadMessageW", "TranslateMessage", "DispatchMessageW", "MsgWaitForMultipleObjects",
             "GetModuleHandleW", "GetCurrentThreadId", "GetLocalTime", "GetSystemMetrics", "GetCursorPos", "SetCursorPos",
             "GetAsyncKeyState", "WindowFromPoint", "GetAncestor", "GetForegroundWindow", "GetWindowThreadProcessId",
-            "SetProcessDpiAwarenessContext", "OpenProcess", "OpenProcessToken", "CloseHandle",
+            "SetProcessDpiAwarenessContext", "OpenProcess", "QueryFullProcessImageNameW", "GetCurrentProcessId", "OpenProcessToken", "CloseHandle",
             "GetWindowTextW", "GetClassNameW", "Sleep", "ExitProcess",
             "CreateCompatibleDC", "DeleteDC", "SelectObject", "DeleteObject",
             "SwitchToThisWindow", "GetWindowLongPtrW", "CreateDXGIFactory1", "D3D11CreateDevice", "RtlMoveMemory", "GetWindow", "GetTopWindow", "IsWindowVisible", "DwmGetWindowAttribute",
