@@ -30,9 +30,9 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Proc
 
 fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
 
-/// Says why it cannot start, in a box when there is no terminal to read.
-fn refuse(text: str, alone: bool) -> u8 needs { std.sys.Stdio, blood_rain.win.Ui } {
-    if alone { blood_rain.win.complain(text) } else { say(text) }
+/// Says why it cannot start, in a box when there is no terminal to read. Then all of it ends, because our start window still waits.
+fn refuse(text: str, alone: bool) -> u8 needs { std.sys.Stdio, blood_rain.win.Ui, blood_rain.win.Win32 } {
+    if alone { blood_rain.win.complain(text); blood_rain.win.Win32.exit(2) } else { say(text) }
     2
 }
 
