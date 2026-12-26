@@ -113,6 +113,8 @@ priv fn answer(plan: bool, call: u64, status: u32, job: Job, heard: std.sync.Cha
     defer drop_call(call)
     let raw = std.bytes.Bytes.new()
     let reply = Reply.new()
+    // ChatGPT can still say no after the last call, so there the end of a plan waits for the end of the answer.
+    let end: Option<Heard> = .None
     loop {
         let .Some(piece) = next_piece(call) else { return broke(request, "The connection to the model broke.") }
         if wanted.load(.Acquire) != request { return broke(request, "") }
@@ -126,7 +128,8 @@ priv fn answer(plan: bool, call: u64, status: u32, job: Job, heard: std.sync.Cha
         let text = if last { raw.to_str() ?? "" } else { whole_lines(mut raw) }
         let bad = reply.read_rows(text, plan)
         if !bad.is_empty() { return broke(request, bad) }
-        if reply.hand_over(job, heard, home, reply.over || (last && !plan)) is .Some(end) { return end }
+        if end.is_none() { end = reply.hand_over(job, heard, home, reply.over || (last && !plan)) }
+        if end is .Some(e) { if !plan || reply.over || !(e.event is .PlanEnd { .. }) { return e.clone() } }
         if last { return broke(request, TOO_EARLY) }
     }
 }

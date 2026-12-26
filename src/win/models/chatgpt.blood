@@ -27,7 +27,8 @@ bundle Vault = { std.sys.Env, std.sys.Fs, std.sys.Clock, Safe, Shelf, Programs, 
 /// The sign-in as it lies in its file, locked. `app` is our id for this account, and `host` the one for this PC. `key` opens the models
 /// until `until`, in seconds since 1970, and `renew` gets the next one. `who` is the account. `told` once the person knows that their plan is used. `other` if the
 /// next sign-in should ask for a new `app`, because the last one did not work and they may want another account.
-priv struct Pass { app: str, host: str, key: str, renew: str, until: i64, who: str, told: bool, other: bool }
+/// `refused` if our `app` may not use their plan yet, so OpenAI has to ask them again.
+priv struct Pass { app: str, host: str, key: str, renew: str, until: i64, who: str, told: bool, other: bool, refused: bool }
 
 /// The model of a ChatGPT plan. An empty `name` means the usual one.
 pub fn Model.on_plan(name: str) -> Model {
@@ -43,15 +44,15 @@ priv const PLAN_ROUTE: str = "/responses"
 priv fn pass_path() -> str needs { std.sys.Env } { "${std.sys.Env.var("LOCALAPPDATA") ?? "."}/Blood Rain/chatgpt.txt" }
 
 priv fn Pass.read() -> Pass needs { std.sys.Env, std.sys.Fs, Safe } {
-    let p = Pass { app: "", host: "", key: "", renew: "", until: 0, who: "", told: false, other: false }
+    let p = Pass { app: "", host: "", key: "", renew: "", until: 0, who: "", told: false, other: false, refused: false }
     let text = std.sys.Fs.read_text(pass_path()) catch { std.sys.IoError { .. } => return p, std.Malformed { .. } => return p }
     let v = std.json.Value.parse(unseal(std.text.trim(text))) catch { std.json.Bad { .. } => return p }
-    Pass { app: text_of(v, "app"), host: text_of(v, "host"), key: text_of(v, "key"), renew: text_of(v, "renew"), until: number_of(v, "until"), who: text_of(v, "who"), told: is_yes(v, "told"), other: is_yes(v, "other") }
+    Pass { app: text_of(v, "app"), host: text_of(v, "host"), key: text_of(v, "key"), renew: text_of(v, "renew"), until: number_of(v, "until"), who: text_of(v, "who"), told: is_yes(v, "told"), other: is_yes(v, "other"), refused: is_yes(v, "refused") }
 }
 
 /// False if it cannot be written, and then the next start asks the person to sign in again.
 priv fn Pass.save(p: Pass) -> bool needs { std.sys.Env, std.sys.Fs, Safe } {
-    let text = "{\"app\":${std.json.encode(p.app)},\"host\":${std.json.encode(p.host)},\"key\":${std.json.encode(p.key)},\"renew\":${std.json.encode(p.renew)},\"until\":${p.until},\"who\":${std.json.encode(p.who)},\"told\":${p.told},\"other\":${p.other}}"
+    let text = "{\"app\":${std.json.encode(p.app)},\"host\":${std.json.encode(p.host)},\"key\":${std.json.encode(p.key)},\"renew\":${std.json.encode(p.renew)},\"until\":${p.until},\"who\":${std.json.encode(p.who)},\"told\":${p.told},\"other\":${p.other},\"refused\":${p.refused}}"
     let .Some(locked) = seal(text) else { return false }
     let fine = true
     std.sys.Fs.make_dir_all("${std.sys.Env.var("LOCALAPPDATA") ?? "."}/Blood Rain") catch { std.sys.IoError { .. } => { fine = false } }
@@ -127,11 +128,9 @@ priv fn ask_tokens(what: str, app: str) -> Result<Tokens, str> needs { Http } {
 
 /// Lets the person sign in, and waits for it. Gives what went wrong, `STOPPED` if they pressed Cancel, or "".
 fn sign_in_chatgpt(pages: std.sync.Channel<Page>, answers: std.sync.Channel<Choice>) -> str needs { Vault, std.sys.Random, Sockets, Ui } {
-    let p = Pass.read()
     let .Some(dice) = random_words() else { return "Windows gave no random numbers for the sign-in. Try again." }
     let (state, nonce, secret, host) = dice
-    // OpenAI wants the same id for this PC each time.
-    if p.host.is_empty() { p.host = host.clone() }
+    let .Some(p) = pass_for(host) else { return IN_USE }
     let .Some(door) = Door.open() else { return "Another program is in the way of the sign-in. Restart your PC, and then try again." }
     defer door.close()
     let back = "http://127.0.0.1:${door.port}$DOOR_PATH"
@@ -139,48 +138,66 @@ fn sign_in_chatgpt(pages: std.sync.Channel<Page>, answers: std.sync.Channel<Choi
     let app = if first { NOBODY } else { p.app.clone() }
     let proof = in_64(std.crypto.sha256(std.bytes.of_str(secret)))
     let page = "$SIGN_IN?client_id=${escaped(app)}&ext_agent_host_id=${escaped(p.host)}&response_type=code&redirect_uri=${escaped(back)}&scope=${escaped(SCOPES)}&resource=${escaped(OPENAI)}&state=$state&nonce=$nonce&code_challenge_method=S256&code_challenge=$proof"
-    if first { page.push("&agent_name_hint=Blood%20Rain") }
+    if first { page.push("&agent_name_hint=Blood%20Rain") } else if p.refused { page.push("&prompt=consent") }
     ask_to_sign_in(pages, "ChatGPT")
     browse(page)
     let give_up = Win32.ticks() + SIGN_IN_MS
     let caller = Caller { code: "", app: "", error: "" }
     loop {
-        if answers.try_recv() is .Ok(x) { if x is .Skip { want_other(p.host); return STOPPED } }
+        if answers.try_recv() is .Ok(x) { if x is .Skip { want_other(); return STOPPED } }
         if Win32.ticks() > give_up { return "The sign-in was not finished. Try again." }
         if door.knock(state) is .Some(c) { caller = move c; break }
         Win32.sleep(50)
     }
-    if caller.error == "access_denied" { want_other(p.host); return NOT_ALLOWED }
-    if !caller.error.is_empty() { want_other(p.host); return "The sign-in did not work (${caller.error}). Try again." }
+    if caller.error == "access_denied" { ask_again(caller.app); return NOT_ALLOWED }
+    if !caller.error.is_empty() { want_other(); return "The sign-in did not work (${caller.error}). Try again." }
     if first { p.app = caller.app.clone() }
     if p.app.is_empty() || p.app == NOBODY || (!caller.app.is_empty() && caller.app != p.app) { return NOT_WHOLE }
     let t = match ask_tokens("grant_type=authorization_code&code=${escaped(caller.code)}&code_verifier=$secret&redirect_uri=${escaped(back)}", p.app) {
         .Ok(x) => move x
         .Err(why) => {
-            // Only a new id is sure to be asked for the permission again.
-            if why == NOT_ALLOWED { want_other(p.host) }
+            if why == NOT_ALLOWED { ask_again(p.app) }
             return if why == SIGNED_OUT { NOT_WHOLE } else { why }
         }
     }
     let who = account_in(t.id, p.app, nonce)
     if t.renew.is_empty() || who.is_empty() { return NOT_WHOLE }
-    if !first && !p.who.is_empty() && who != p.who { want_other(p.host); return "That was another ChatGPT account than before. Try again to use it." }
+    if !first && !p.who.is_empty() && who != p.who { want_other(); return "That was another ChatGPT account than before. Try again to use it." }
     p.take(t)
     p.who = move who
     p.other = false
+    p.refused = false
     let .Some(h) = hold_pass() else { return IN_USE }
     defer let_pass_go(h)
     if p.save() { "" } else { "The sign-in cannot be saved in %LOCALAPPDATA%\\Blood Rain." }
 }
 
 /// Lets the next sign-in begin from nothing. What another thread or program has renewed meanwhile stays.
-priv fn want_other(host: str) needs { Vault } {
+priv fn want_other() needs { Vault } {
     let .Some(h) = hold_pass() else { return }
     defer let_pass_go(h)
     let p = Pass.read()
-    p.host = host.clone()
     p.other = true
     let _ = p.save()
+}
+
+/// The person did not allow `app` to use their plan. An older sign-in that still works stays.
+priv fn ask_again(app: str) needs { Vault } {
+    let .Some(h) = hold_pass() else { return }
+    defer let_pass_go(h)
+    let p = Pass.read()
+    if p.renew.is_empty() && !app.is_empty() { p.app = app.clone(); p.other = false }
+    p.refused = true
+    let _ = p.save()
+}
+
+/// The sign-in so far. OpenAI wants the same id for this PC each time, so `host` is kept if there was none.
+priv fn pass_for(host: str) -> Option<Pass> needs { Vault } {
+    let .Some(h) = hold_pass() else { return .None }
+    defer let_pass_go(h)
+    let p = Pass.read()
+    if p.host.is_empty() { p.host = host.clone(); let _ = p.save() }
+    .Some(p)
 }
 
 /// True only once, after the first sign-in: OpenAI wants the person to hear then that their plan is used.

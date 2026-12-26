@@ -1,7 +1,7 @@
 /// What no model may do, whatever it thinks: work for a person who only asks the way, act before its time, or guess who gets something.
 namespace blood_rain
 
-priv const TOO_SOON: str = "Too early: the person said when to do it. Leave an order that waits for that. Do it now only if the picture shows that it has happened already."
+priv const TOO_SOON: str = "Too early: the person said when to do it. Leave an order that waits for that. Do it now only if it is wanted just once and the picture shows that it has happened already."
 
 /// True if the words speak of something that is still to come. "If" is mostly about now, and the thinker judges that well.
 priv fn says_when(words: str) -> bool {
