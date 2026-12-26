@@ -20,7 +20,7 @@ pub shareable extern service Shelf {
 priv const ME: u64 = 0x80000001
 priv const LISTED: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\BloodRain"
 priv const AT_START: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
-priv const PROGRAM: str = "blood-rain.exe"
+const PROGRAM: str = "blood-rain.exe"
 priv const PAGE: str = "https://github.com/leviathofnoesia/blood-rain"
 
 priv fn wide(text: str) -> Vec<u16> { std.sys.utf8_to_utf16_nul(text) }
@@ -79,7 +79,7 @@ priv fn make_shortcut(which: i32, folder: str) -> bool needs { std.Unsafe, Com, 
 }
 
 /// Copies the files and writes the entries. Gives what went wrong, or "".
-pub fn Parcel.install(p: Parcel, wish: Wish) -> str needs { std.Unsafe, std.sys.Env, std.sys.Fs, Win32, Com, Frames, Shelf } {
+pub fn Parcel.install(p: Parcel, wish: Wish) -> str needs { std.Unsafe, std.sys.Env, std.sys.Fs, Win32, Gdi, Com, Frames, Shelf } {
     let folder = install_folder()
     if !close_running() { return "Blood Rain is still open. Close it, and then try again." }
     std.sys.Fs.make_dir_all("$folder\\licenses") catch { std.sys.IoError { .. } => return "The folder $folder cannot be made." }
@@ -115,7 +115,7 @@ priv fn put_file(path: str, bytes: Vec<u8>) -> bool needs { std.sys.Fs, Win32 } 
 }
 
 /// Takes everything away but the program itself, and with `all` also what was chosen and the model.
-pub fn uninstall(all: bool) -> str needs { std.sys.Env, std.sys.Fs, Programs, Win32, Shelf } {
+pub fn uninstall(all: bool) -> str needs { std.sys.Env, std.sys.Fs, Programs, Win32, Gdi, Shelf } {
     if !close_running() { return "Blood Rain is still open. Close it, and then try again." }
     let folder = install_folder()
     // Saccade ends a little later than the program that started it. While it is there, all stays, so that the person can try again.

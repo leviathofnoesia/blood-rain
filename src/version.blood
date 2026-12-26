@@ -1,4 +1,4 @@
 namespace blood_rain
 
 /// `package.blood` and `release/READ ME.txt` say the same number.
-pub const VERSION: str = "0.5.0"
+pub const VERSION: str = "0.5.1"

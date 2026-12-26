@@ -27,13 +27,12 @@ pub fn show_welcome(quiet: bool, pages: std.sync.Channel<Page>, answers: std.syn
     let r = ui.app.Runner.open<u64, WelcomeMsg>()
     defer r.close()
     r.set_idle_wait_ms(8)
-    let calm = wants_calm()
     let kind = standing(640.0)
     let dressed = false
     let seen = !quiet
     let s = Welcome { page: .Wait { what: "Starting", part: -1.0, out: "" }, keys: false, more: false, key: ui.TextField {}, url: ui.TextField { value: "https://api.openai.com/v1" }, name: ui.TextField { value: "gpt-6-luna" }, out: Vec.new(), until: 0, beat: STILL, tour: .None, usage: false }
     loop {
-        if !calm { s.beat.now = Win32.ticks() }
+        if s.beat.step() { r.invalidate_all() }
         while pages.try_recv() is .Ok(p) {
             if p is .Choose { .. } { seen = true }
             if p is .Ready { fresh, .. } {
@@ -49,9 +48,9 @@ pub fn show_welcome(quiet: bool, pages: std.sync.Channel<Page>, answers: std.syn
             r.invalidate_all()
         }
         if !seen { Win32.sleep(30); continue }
-        let open = r.next(mut s, |_s, mut sh| {
+        let open = r.next(mut s, |s, mut sh| {
             sh.window_with(1, "Blood Rain", ui.app.WindowSpec { kind, screen_share_private: true })
-            if !calm { sh.every("beat", std.time.millis(FRAME_MS), .Beat) }
+            if !s.beat.off { sh.every("beat", std.time.millis(FRAME_MS), .Beat) }
         }, |_id, s, mut v| s.draw(mut v), |mut s, move m, mut _c| s.press(move m))
         if !dressed { dressed = dress() }
         if std.mem.replace(mut s.usage, false) { browse(USAGE_PAGE) }

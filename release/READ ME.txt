@@ -1,4 +1,4 @@
-Blood Rain 0.5.0
+Blood Rain 0.5.1
 
 An app that uses your computer for you. You say or type what you want.
 

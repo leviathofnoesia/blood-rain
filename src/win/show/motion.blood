@@ -2,12 +2,28 @@
 namespace blood_rain.win
 
 /// `now` is the time in ms, or 0 if nothing may move. `since` is when this page came up, and `busy` while the person waits for something.
-@derive(Copy) struct Beat { now: u64, since: u64, busy: bool }
+/// `late` counts the pictures that came too late, and `off` once nothing moves any more.
+@derive(Copy) struct Beat { now: u64, since: u64, busy: bool, late: u64, off: bool }
 
 /// How often our windows draw themselves.
 const FRAME_MS: i64 = 16
 
-const STILL: Beat = Beat { now: 0, since: 0, busy: false }
+const STILL: Beat = Beat { now: 0, since: 0, busy: false, late: 0, off: false }
+
+/// A picture is late after this long. After `MOST_LATE` of them this PC is too slow to move our windows and still hear the person's clicks.
+priv const SLOW_MS: u64 = 60
+priv const MOST_LATE: u64 = 6
+
+/// Goes on to the next picture. Call it before each one. True if nothing moves from now on, and then the window needs one last picture.
+fn Beat.step(mut b: Beat) -> bool needs { Win32, Gpu } {
+    if b.off { return false }
+    let last = std.mem.replace(mut b.now, Win32.ticks())
+    if last == 0 { b.off = wants_calm() } else if b.now - last > SLOW_MS { b.late += 1 } else if b.late > 0 { b.late -= 1 }
+    if b.late >= MOST_LATE { b.off = true }
+    if b.since == 0 { b.since = b.now }
+    if b.off { b.now = 0 }
+    b.off
+}
 
 /// How long this page is there.
 fn Beat.age(b: Beat) -> u64 { if b.now == 0 { 3600000 } else { b.now - std.num.min(b.since, b.now) } }

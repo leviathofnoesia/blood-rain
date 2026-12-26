@@ -69,11 +69,42 @@ pub fn is_running() -> bool needs { Shelf } { running_home() != 0 }
 /// The Blood Rain that runs starts once more, to use new settings. False if none runs.
 pub fn restart_running() -> bool needs { Shelf } { let _ = Shelf.let_come_forward(-1); let h = running_home(); h != 0 && Shelf.tell(h, FROM_US, AGAIN, 0) != 0 }
 
+/// Closes the windows that other copies of the program at `path` have open. One that still asks for a thinker has no drop yet, and ends with
+/// its window. False if there is none.
+priv fn close_windows(path: str) -> bool needs { Win32, Gdi, Shelf } {
+    let ours: Vec<u64> = Vec.new()
+    let h = Gdi.top(0)
+    for _ in 0..5000u64 {
+        if h == 0 { break }
+        let pid: u32 = 0
+        let _ = Win32.process_of(h, mut pid)
+        if Gdi.visible(h) != 0 && pid != Win32.us() && std.text.lower(program_path(pid)) == std.text.lower(path) { ours.push(h) }
+        h = Gdi.next(h, 2)
+    }
+    for w in ours { let _ = Shelf.tell(w, 0x10, 0, 0) }
+    !ours.is_empty()
+}
+
+/// Where the program with this number lies, or "".
+priv fn program_path(pid: u32) -> str needs { Win32 } {
+    let process = Win32.open_process(0x1000, 0, pid)
+    if process == 0 { return "" }
+    let units: Vec<u16> = Vec.filled(1024, 0)
+    let len: u32 = 1024
+    let fine = Win32.program_of(process, 0, mut units, mut len) != 0
+    let _ = Win32.close(process)
+    if fine { std.sys.utf16_to_utf8(units.slice(0, len.to_u64())) ?? "" } else { "" }
+}
+
 /// Ends the Blood Rain that runs, and waits until it is gone. False if it stays.
-pub fn close_running() -> bool needs { Win32, Shelf } {
-    let h = running_home()
-    if h == 0 { return true }
-    let _ = Shelf.tell(h, FROM_US, END, 0)
-    for _ in 0..100u32 { if running_home() == 0 { Win32.sleep(300); return true }; Win32.sleep(100) }
+pub fn close_running() -> bool needs { std.sys.Env, Win32, Gdi, Shelf } {
+    let path = "${install_folder()}\\$PROGRAM"
+    // One that still starts can get its drop while we wait, so both are asked each time.
+    for _ in 0..150u32 {
+        let h = running_home()
+        if h != 0 { let _ = Shelf.tell(h, FROM_US, END, 0) }
+        if !close_windows(path) && h == 0 { Win32.sleep(300); return true }
+        Win32.sleep(100)
+    }
     false
 }
