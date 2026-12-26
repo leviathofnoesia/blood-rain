@@ -24,7 +24,7 @@ A model-agnostic screen agent for Windows, written in Blood with no dependencies
 
 - This repo is public. Saccade (`leviathofnoesia/saccade`) is private and goes out only as `saccade.exe`, so do not link it. Everything that is pushed can be read by everybody for ever, so look at the diff for keys, names and paths first. Commit as `130219913+leviathofnoesia@users.noreply.github.com`; the plain name `leviath` belongs to somebody else on GitHub.
 - The history from before 2026-12-25 is in the private `blood-rain-source`. The hype edit has clips with rights that are not ours: never publish it.
-- `master` takes changes only by pull request with the review of the owner (`.github/CODEOWNERS`), and `v*` tags cannot be moved. Actions are pinned to a commit; keep it so.
+- `master` takes changes only by pull request with green checks. Only the owner has write access, so nobody else can merge; give it to nobody without a rule for approval. And `v*` tags cannot be moved. Actions are pinned to a commit; keep it so.
 - For a release: build from fresh clones (`saccade.exe` with `--release`), then `build/pack.exe <blood-rain.exe> <saccade.exe> release <out>` makes the setup program and the `blood-rain.exe` with icon and no terminal. The zip has that one, `saccade.exe`, the two texts and `licenses/`. Copy `release/licenses/` again from the installed Blood after an update of it. Then look for paths and keys in the exe, then `gh release create`. The README links to `blood-rain.mp4` in the latest release, so attach the film each time.
 
 ## How it fits together
