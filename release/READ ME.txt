@@ -1,12 +1,12 @@
-Blood Rain 0.4.0
+Blood Rain 0.5.0
 
 An app that uses your computer for you. You say or type what you want.
 
 1. Start blood-rain.exe. If you used the setup program, it is in the Start menu.
 
 2. Choose who thinks for you: Claude Code, ChatGPT, or an API key.
-   Claude needs Claude Code on this PC, and ChatGPT needs Codex. If one is
-   missing, its page opens.
+   Claude needs Claude Code on this PC. If it is missing, its page opens.
+   For ChatGPT you sign in in your browser.
 
 3. Open the window you want to work in, press Ctrl+Shift+Space, and say or
    type what you want. Esc twice stops everything.

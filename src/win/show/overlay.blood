@@ -34,20 +34,22 @@ pub shareable extern service Ui {
 pub fn complain(text: str) needs { Ui } { let _ = Ui.tell(0, wide(text), wide("Blood Rain"), 0x10) }
 
 /// What the person asked for through the panel or the keyboard.
-pub enum Press { Open, No, Close, Stop, Quit, Settings, Again, Send { words: str } }
+pub enum Press { Open, No, Close, Stop, Quit, Settings, Tour, Again, Send { words: str } }
 
-@derive(Copy, Eq) priv enum Button { Stop, Send, Talk, Close, Quit }
+@derive(Copy, Eq) priv enum Button { Stop, Send, Talk, Close, Quit, Usage }
 
 @derive(Copy) priv struct Spot2 { button: Button, r: Rect }
 
 /// `card` is the approval on show, or 0. `back` is the window that gets the keyboard after typing.
 /// `home` is the window of the drop next to the clock.
+/// `calm` if the person wants no animations. `step` counts the beats of the drop in the panel.
 /// `drawn` stays on the screen until it is replaced, erased or stopped.
 pub struct Overlay {
     panel: u64, ink: u64, edit: u64, pill: u64, arrow: Arrow
     live: bool, can_hear: bool, ears: bool, status: str, text: str, until: u64, drawn: Vec<blood_rain.Mark>
     typing: bool, home: u64, card: u64, card_at: u64, answer: bool, talk: bool, back: u64
     spots: Vec<Spot2>, corner: Point, seen: str, letters: blood_rain.letters.Letters
+    calm: bool, look: Option<Look>, step: u64
 }
 
 /// The keys that start a session: name, modifiers with "no repeat", and code. The first ones that no other app has are used.
@@ -79,7 +81,7 @@ priv const RED: u32 = 0xFFFF3B30
 priv const KEY: u32 = 0xFF2A2A30
 
 /// `.None` if another app has these keys. `keys` is their place in `KEYS`, and `fonts` the folder with the fonts of Windows.
-pub fn Overlay.open(fonts: str, keys: u64) -> Option<Overlay> needs { std.sys.Fs, Win32, Ui } {
+pub fn Overlay.open(fonts: str, keys: u64) -> Option<Overlay> needs { std.sys.Fs, Win32, Gpu, Ui } {
     if Ui.hotkey(0, 1, KEYS[keys].1, KEYS[keys].2) == 0 { return .None }
     let class = std.sys.utf8_to_utf16_nul("STATIC")
     let name = std.sys.utf8_to_utf16_nul("Blood Rain")
@@ -94,6 +96,7 @@ pub fn Overlay.open(fonts: str, keys: u64) -> Option<Overlay> needs { std.sys.Fs
     .Some(Overlay {
         panel, ink, edit, pill, arrow: Arrow.new(arrow), live: false, can_hear: false, ears: false, status: "", text: "", until: 0, drawn: Vec.new(),
         typing: false, home: 0, card: 0, card_at: 0, answer: false, talk: false, back: 0, spots: Vec.new(), corner: Point { x: 0, y: 0 }, seen: "", letters,
+        calm: wants_calm(), look: .None, step: 0,
     })
 }
 
@@ -206,6 +209,7 @@ pub fn Overlay.read(mut o: Overlay, m: Msg) -> Option<Press> needs { Win32, Ui, 
             .Talk => { o.talk = true; .None }
             .Close => .Some(.Close)
             .Quit => .Some(.Quit)
+            .Usage => { browse(USAGE_PAGE); .None }
         }
     }
     .None

@@ -120,7 +120,9 @@ priv fn words_of(v: std.json.Value, key: str) -> Vec<str> {
 priv fn unboxed(text: str) -> str { "${std.text.trim(text.replace("☑", "").replace("☐", ""))}" }
 
 priv fn read_part(v: std.json.Value) -> Option<Part> {
-    let (id, what, title) = (word(v, "id")?, word(v, "kind")?, word(v, "title")?)
+    let (what, title) = (word(v, "kind")?, word(v, "title")?)
+    // Some models forget the id.
+    let id = word(v, "id") ?? title
     let items = words_of(v, "items")
     if what == "timer" {
         let n = whole_number(v, "seconds")?

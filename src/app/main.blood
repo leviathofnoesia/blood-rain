@@ -1,10 +1,11 @@
 /// Blood Rain. Started with a double click it shows a window, in which the person connects a thinker, and then waits for Ctrl+Shift+Space.
 /// `blood-rain "what to do"` starts a session with these words in the next window that comes to the front,
 /// and ends once there is nothing left to do.
-/// The setup program is this one too, with the other files behind its code. `--uninstall` removes it, `--settings` shows the settings, and
-/// `--background` starts without a window.
+/// The setup program is this one too, with the other files behind its code. `--uninstall` removes it, `--settings` shows the settings,
+/// `--tour` shows what it can do, and `--background` starts without a window.
 /// The settings come from BLOOD_RAIN_URL, _KEY, _MODEL, _EFFORT, _TIER, _HEADER and _PICTURES. They win over what was chosen in the window.
-/// With BLOOD_RAIN_URL=claude or =chatgpt the thinker is the Claude Code or the Codex that is installed here, with the login it has.
+/// With BLOOD_RAIN_URL=claude the thinker is the Claude Code that is installed here, with the login it has. With =chatgpt it is the plan of
+/// the person who has signed in to ChatGPT in our window.
 /// The fast model, which picks clicks and looks at pictures for orders, is Saccade next to this program if the graphics card can run it.
 /// BLOOD_RAIN_QUICK_URL, _KEY and _MODEL choose another one, and BLOOD_RAIN_QUICK_URL=none none.
 /// BLOOD_RAIN_EARS_URL, _KEY and _MODEL are a transcription server. Without it you can only type.
@@ -17,14 +18,14 @@ priv const START_MS: u64 = 60000
 bundle Paper = { std.sys.Fs, blood_rain.win.Win32, blood_rain.win.Gdi, blood_rain.win.Paint, blood_rain.win.Ui, blood_rain.win.Tray }
 
 /// What the threads need on top of that.
-bundle Senses = { blood_rain.win.Programs, std.tasks.Tasks, std.Unsafe, std.sys.Env, std.sys.Process, blood_rain.win.Com, blood_rain.win.Frames, blood_rain.win.Mic, blood_rain.win.Sockets, blood_rain.win.Http }
+bundle Senses = { std.sys.Fs, std.sys.Clock, std.sys.Random, blood_rain.win.Safe, blood_rain.win.Shelf, blood_rain.win.Programs, std.tasks.Tasks, std.Unsafe, std.sys.Env, std.sys.Process, blood_rain.win.Com, blood_rain.win.Frames, blood_rain.win.Mic, blood_rain.win.Sockets, blood_rain.win.Http, blood_rain.win.Gpu }
 
 /// `fast` and `ears` have an empty `url` when they are not set.
 struct Models { thinker: blood_rain.win.Model, fast: blood_rain.win.Model, ears: blood_rain.win.Model }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } {
     provide { std.Unsafe } {
-        provide { std.tasks.PoolTasks, std.sys.Env.Snapshot, blood_rain.win.Win32, blood_rain.win.Gdi, blood_rain.win.Com, blood_rain.win.Frames, blood_rain.win.Mic, blood_rain.win.Sockets, blood_rain.win.Http, blood_rain.win.Programs, blood_rain.win.Paint, blood_rain.win.Ui, blood_rain.win.Tray, blood_rain.win.Gpu, blood_rain.win.Shelf, blood_rain.win.Safe, ui.WindowHost } { start() }
+        provide { std.tasks.PoolTasks, std.sys.Env.Snapshot, std.sys.Clock.Live, std.sys.Random.Live, blood_rain.win.Win32, blood_rain.win.Gdi, blood_rain.win.Com, blood_rain.win.Frames, blood_rain.win.Mic, blood_rain.win.Sockets, blood_rain.win.Http, blood_rain.win.Programs, blood_rain.win.Paint, blood_rain.win.Ui, blood_rain.win.Tray, blood_rain.win.Gpu, blood_rain.win.Shelf, blood_rain.win.Safe, ui.WindowHost } { start() }
     }
 }
 
@@ -47,7 +48,8 @@ fn Models.from_settings(s: Settings, chosen: bool) -> Models needs { std.sys.Env
     let own_quick = env("QUICK_URL").is_empty()
     let fast = blood_rain.win.Model.at(if url == "saccade" || url == "none" { "" } else { url }, s.together("QUICK_KEY", own_quick), s.together("QUICK_MODEL", own_quick))
     fast.route = "/systemone"
-    let thinker = blood_rain.win.Model.at(s.together("URL", chosen), s.together("KEY", chosen), s.together("MODEL", chosen))
+    let (place, name) = (s.together("URL", chosen), s.together("MODEL", chosen))
+    let thinker = if place == "chatgpt" { blood_rain.win.Model.on_plan(name) } else { blood_rain.win.Model.at(place, s.together("KEY", chosen), name) }
     thinker.effort = env("EFFORT")
     thinker.tier = env("TIER")
     thinker.header = env("HEADER").replace("{session}", "blood-rain-${blood_rain.win.Win32.ticks()}-${blood_rain.win.Win32.thread_id()}")
@@ -56,18 +58,17 @@ fn Models.from_settings(s: Settings, chosen: bool) -> Models needs { std.sys.Env
     Models { thinker: move thinker, fast: move fast, ears: move ears }
 }
 
-/// Why these models cannot be used, or "".
-fn Models.problem(m: Models, pages: std.sync.Channel<blood_rain.win.Page>) -> str needs { std.sys.Env, std.sys.Process, blood_rain.win.Ui, blood_rain.win.Http } {
-    let guest = m.thinker.guest()
-    let problem = if guest.is_some() { "" } else { m.thinker.problem() }
+/// Why these models cannot be used, or "". `fresh` if the person has just chosen the thinker.
+fn Models.problem(mut m: Models, fresh: bool, pages: std.sync.Channel<blood_rain.win.Page>, answers: std.sync.Channel<blood_rain.win.Choice>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Senses, blood_rain.win.Safe, blood_rain.win.Shelf, blood_rain.win.Win32, blood_rain.win.Ui } {
+    let problem = if m.thinker.is_guest() || m.thinker.is_plan() { "" } else { m.thinker.problem() }
     if problem.is_empty() && !m.fast.url.is_empty() { problem = m.fast.problem() }
     if problem.is_empty() && !m.ears.url.is_empty() { problem = m.ears.problem() }
     if !problem.is_empty() { return problem }
-    let .Some(maker) = guest else { return blood_rain.win.check_tools(m.thinker) }
-    blood_rain.win.check_guest(m.thinker, maker, pages)
+    if m.thinker.is_plan() { return blood_rain.win.check_plan(mut m.thinker, fresh, pages, answers) }
+    if m.thinker.is_guest() { blood_rain.win.check_guest(m.thinker, pages, answers) } else { blood_rain.win.check_tools(m.thinker) }
 }
 
-fn start() -> u8 needs { std.sys.Stdio, blood_rain.win.Shelf, blood_rain.win.Gpu, blood_rain.win.Safe, Paper, Senses, ui.WindowHost } {
+fn start() -> u8 needs { std.sys.Stdio, Paper, Senses, ui.WindowHost } {
     let words = std.sys.Env.arg(0) ?? ""
     // Without a terminal of its own, it writes on the one it was started from.
     if !words.is_empty() { let _ = blood_rain.win.Ui.join_terminal(-1) }
@@ -80,6 +81,7 @@ fn start() -> u8 needs { std.sys.Stdio, blood_rain.win.Shelf, blood_rain.win.Gpu
     if words.is_empty() { if blood_rain.win.Parcel.open() is .Some(parcel) { return install(parcel) } }
     if words == "--uninstall" { blood_rain.win.show_uninstall(); return 0 }
     // Whoever starts it once more wants to see something of it.
+    if words == "--tour" { show_tour(); return 0 }
     if words == "--settings" || (words.is_empty() && blood_rain.win.is_running()) { change_settings(); return 0 }
     let quiet = words == "--background"
     if quiet { if blood_rain.win.is_running() { return 0 }; words = "" }

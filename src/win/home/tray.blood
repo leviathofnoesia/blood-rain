@@ -49,13 +49,13 @@ fn Overlay.read_home(o: Overlay, m: Msg) -> Option<Press> needs { Win32, Ui, Tra
     if m.lparam != 0x205 { return .None }
     let menu = Tray.menu()
     defer { let _ = Tray.drop(menu) }
-    for (id, name) in [(1u64, "Tell it what to do"), (2, "Settings"), (0, ""), (3, "Quit Blood Rain")] { let _ = Tray.add(menu, if id == 0 { 0x800 } else { 0 }, id, wide(name)) }
+    for (id, name) in [(1u64, "Tell it what to do"), (2, "Settings"), (4, "What it can do"), (0, ""), (3, "Quit Blood Rain")] { let _ = Tray.add(menu, if id == 0 { 0x800 } else { 0 }, id, wide(name)) }
     let at = Point { x: 0, y: 0 }
     let _ = Win32.cursor(mut at)
     // Without this the menu would stay open after a click somewhere else.
     let _ = Ui.front(o.home)
     let picked = Tray.pick(menu, 0x182, at.x, at.y, 0, o.home, 0)
-    if picked == 1 { .Some(.Open) } else if picked == 2 { .Some(.Settings) } else if picked == 3 { .Some(.Quit) } else { .None }
+    if picked == 1 { .Some(.Open) } else if picked == 2 { .Some(.Settings) } else if picked == 4 { .Some(.Tour) } else if picked == 3 { .Some(.Quit) } else { .None }
 }
 
 priv fn running_home() -> u64 needs { Shelf } { Shelf.find(wide("STATIC"), wide(HOME)) }

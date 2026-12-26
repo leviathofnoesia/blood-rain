@@ -1,0 +1,185 @@
+/// What Blood Rain can do, shown in small plays that go round and round. It comes once after the first connection, and later from the settings
+/// or the drop next to the clock.
+namespace blood_rain.win
+
+/// Each step: a title, what the person says, and what it is good for.
+priv const STEPS: [(str, str, str); 5] = [
+    ("It shows you", "Where do I change the font?", "Ask where something is or how something works. It draws around it on your screen, and you click."),
+    ("It does it for you", "Call this folder Holiday", "Say what you want. It clicks and types for you, in the window that you have in front of you."),
+    ("It waits for you", "Close this when the copy is done", "Tell it what to wait for, and do something else. It also repeats things until you stop it."),
+    ("It remembers for you", "Make a packing list and a timer", "Lists, timers and questions stay on your screen while you work, and you can click them."),
+    ("You stay in charge", "Send this to Anna", "It asks before it sends, buys or deletes. Move your mouse and it stops at once. Press Esc twice to end it all."),
+]
+const TOUR_STEPS: u64 = STEPS.len
+
+/// One play takes this long.
+priv const ROUND_MS: u64 = 6500
+priv const STAGE_W: f32 = PAGE_W - SIDE * 2.0
+priv const STAGE_H: f32 = 184.0
+
+priv const PAPER: u32 = 0x1A1113
+priv const RIM: u32 = 0x3D2529
+priv const FAINT: u32 = 0x4A3236
+
+fn tour_title(step: u64) -> str { STEPS[step].0 }
+
+/// The small stage, and the words under it.
+fn draw_tour<Msg>(mut v: ui.View<Msg>, b: Beat, step: u64) {
+    // Without motion the end of the play tells most.
+    let t = if b.now == 0 { 5200 } else { b.age() % ROUND_MS }
+    let (_, said, about) = STEPS[step]
+    let look = v.style(ui.Style { blocks_input: false, opacity: 1.0 - eased(t, ROUND_MS - 300, ROUND_MS) })
+    v.stack("stage", ui.Box { w: .Fixed { pt: STAGE_W }, h: .Fixed { pt: STAGE_H }, style: look }, |mut v| {
+        sheet(mut v, "said", 0.0, 0.0, STAGE_W, 34.0, 0x26161A, 17.0)
+        let d = Drawing { all: Vec.new() }
+        d.drop(19.0, 20.0, 5.0)
+        write(mut v, "words", typed(said, t), 36.0, 8.0, 15.0, CREAM, 1.0)
+        match step {
+            0 => play_show(mut v, mut d, t)
+            1 => play_do(mut v, mut d, t)
+            2 => play_wait(mut v, mut d, t)
+            3 => play_keep(mut v, mut d, t)
+            _ => play_ask(mut v, mut d, t)
+        }
+        v.row("ink", ui.Box { w: .Fixed { pt: STAGE_W }, h: .Fixed { pt: STAGE_H }, style: v.style(ui.Style { blocks_input: false }) }, |mut v| v.tris(d.all))
+    })
+    v.text_box("about", about, .Fill, .Fixed(60.0), v.style(words_style(15.0, false, false)))
+    v.row("steps", ui.Box { h: .Fixed { pt: 8.0 }, gap: 8.0 }) { mut v =>
+        for i in 0..TOUR_STEPS { v.row("step$i", ui.Box { w: .Fixed { pt: if i == step { 24.0 } else { 8.0 } }, h: .Fixed { pt: 8.0 }, style: v.style(ui.Style { bg: paint(if i == step { BLOOD } else { RIM }), radius: 4.0 }) }, |mut _v| {}) }
+    }
+}
+
+/// A flat thing with round corners, at a place on the stage.
+priv fn sheet<Msg>(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, colour: u32, round: f32) {
+    v.row(key, ui.Box { w: .Hug, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.row("in", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: paint(colour), border: paint(RIM), border_w: 1.0, radius: round }) }, |mut _v| {})
+    }
+}
+
+priv fn write<Msg>(mut v: ui.View<Msg>, key: str, text: str, x: f32, y: f32, size: f32, colour: u32, alpha: f32) {
+    v.row(key, ui.Box { w: .Hug, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v => v.text("in", text, v.style(ui.Style { color: paint(colour), opacity: alpha, font: ui.Font.sized(size, ui.FACE_MEDIUM) })) }
+}
+
+/// A window of some other program, with its cross.
+priv fn window<Msg>(mut v: ui.View<Msg>, mut d: Drawing, title: str) {
+    sheet(mut v, "window", 0.0, 46.0, STAGE_W, 138.0, PAPER, 10.0)
+    write(mut v, "title", title, 14.0, 54.0, 12.0, ASH, 1.0)
+    d.cross(STAGE_W - 20.0, 63.0, 4.0)
+}
+
+fn Drawing.cross(mut d: Drawing, x: f32, y: f32, r: f32) { d.stroke(x - r, y - r, x + r, y + r, 1.4, ASH, 1.0); d.stroke(x - r, y + r, x + r, y - r, 1.4, ASH, 1.0) }
+
+/// A straight line with soft edges.
+fn Drawing.stroke(mut d: Drawing, x: f32, y: f32, to_x: f32, to_y: f32, w: f32, colour: u32, alpha: f32) {
+    let (dx, dy) = (to_x - x, to_y - y)
+    let long = std.num.max(std.f32.sqrt(dx * dx + dy * dy), 0.001)
+    let (nx, ny) = (0.0 - dy / long * w * 0.5, dx / long * w * 0.5)
+    let c = ink(colour, alpha)
+    let (p, q, r, s) = (Dot { x: x + nx, y: y + ny, ink: c }, Dot { x: x - nx, y: y - ny, ink: c }, Dot { x: to_x + nx, y: to_y + ny, ink: c }, Dot { x: to_x - nx, y: to_y - ny, ink: c })
+    d.tri(p, q, r)
+    d.tri(q, r, s)
+}
+
+/// Blood Rain's own pointer, as it looks on the screen, on its way from one place to another. `press` is when it clicks.
+fn Drawing.pointer(mut d: Drawing, t: u64, from: (f32, f32), to: (f32, f32), start: u64, press: u64) {
+    let go = eased(t, start, press - 150)
+    let (x, y) = (from.0 + (to.0 - from.0) * go, from.1 + (to.1 - from.1) * go)
+    if t >= press { let hit = eased(t, press, press + 500); d.ring(to.0, to.1, 5.0 + 14.0 * hit, 5.0 + 14.0 * hit, 2.0, 1.0, 1.0 - hit) }
+    let edges = [(0.0f32, 0.0f32), (0.0, 17.0), (4.0, 13.4), (7.2, 20.0), (10.2, 18.6), (7.0, 12.2), (12.6, 12.2)]
+    for i in 1..6u64 { d.tri(at(x, y, edges[0]), at(x, y, edges[i]), at(x, y, edges[i + 1])) }
+    for i in 0..7u64 { let (a, b) = (edges[i], edges[(i + 1) % 7]); d.stroke(x + a.0, y + a.1, x + b.0, y + b.1, 1.5, 0xFFFFFF, 1.0) }
+}
+
+priv fn at(x: f32, y: f32, p: (f32, f32)) -> Dot { Dot { x: x + p.0, y: y + p.1, ink: ink(0x000000, 1.0) } }
+
+/// A ring that is drawn from the top on. `part` goes from 0 to 1.
+fn Drawing.ring(mut d: Drawing, x: f32, y: f32, wide: f32, high: f32, w: f32, part: f32, alpha: f32) {
+    if alpha <= 0.01 { return }
+    let n = (part * 56.0).to_u64()
+    for i in 0..n {
+        let (a, b) = (i.to_f32() / 56.0 * 6.2831855 - 1.9, (i + 1).to_f32() / 56.0 * 6.2831855 - 1.9)
+        d.stroke(x + std.f32.cos(a) * wide, y + std.f32.sin(a) * high, x + std.f32.cos(b) * wide, y + std.f32.sin(b) * high, w, 0xF21F38, alpha)
+    }
+}
+
+/// Lines that stand for text.
+fn Drawing.lines(mut d: Drawing, x: f32, y: f32, n: u64) {
+    for i in 0..n { d.stroke(x, y + i.to_f32() * 14.0, x + 200.0 + 130.0 * chance(i, 9), y + i.to_f32() * 14.0, 4.0, FAINT, 1.0) }
+}
+
+priv fn play_show<Msg>(mut v: ui.View<Msg>, mut d: Drawing, t: u64) {
+    window(mut v, mut d, "Letter")
+    for (i, name) in [(0u64, "File"), (1, "Insert"), (2, "Font"), (3, "Page"), (4, "View")] { write(mut v, "menu$i", name, 18.0 + i.to_f32() * 62.0, 80.0, 14.0, CREAM, 1.0) }
+    d.lines(18.0, 134.0, 3)
+    d.ring(157.0, 90.0, 31.0, 17.0, 3.0, eased(t, 1700, 2500), 1.0)
+    write(mut v, "here", "It is up here", 196.0, 108.0, 14.0, 0xFF6A72, eased(t, 2500, 2900))
+}
+
+priv fn play_do<Msg>(mut v: ui.View<Msg>, mut d: Drawing, t: u64) {
+    window(mut v, mut d, "Pictures")
+    let name = if t < 2700 { "New folder" } else { typed("Holiday", t - 2700) }
+    for (i, text) in [(0u64, "Garden"), (1, name), (2, "Family")] {
+        let x = 34.0 + i.to_f32() * 124.0
+        if i == 1 && t >= 2500 { sheet(mut v, "chosen", x - 12.0, 78.0, 112.0, 94.0, 0x3A161D, 8.0) }
+        sheet(mut v, "back$i", x + 10.0, 88.0, 30.0, 20.0, 0x8E2A39, 4.0)
+        sheet(mut v, "front$i", x + 10.0, 94.0, 68.0, 44.0, 0xB23346, 4.0)
+        write(mut v, "name$i", text, x + 8.0, 146.0, 14.0, CREAM, 1.0)
+    }
+    d.pointer(t, (330.0, 176.0), (202.0, 118.0), 1500, 2500)
+}
+
+priv fn play_wait<Msg>(mut v: ui.View<Msg>, mut d: Drawing, t: u64) {
+    // The window goes away once the pointer has pressed the cross.
+    if t < 5000 {
+        window(mut v, mut d, "Copying 214 photos")
+        let part = std.num.clamp((t.to_f32() - 1300.0) / 2400.0, 0.0, 1.0)
+        d.stroke(24.0, 118.0, STAGE_W - 24.0, 118.0, 8.0, 0x2A1A1D, 1.0)
+        d.stroke(24.0, 118.0, 24.0 + (STAGE_W - 48.0) * part, 118.0, 8.0, 0xF21F38, 1.0)
+        write(mut v, "part", if part < 1.0 { "${(part * 100.0).to_u64()} %" } else { "Done" }, 24.0, 134.0, 14.0, CREAM, 1.0)
+        if t > 3700 { d.pointer(t, (300.0, 176.0), (STAGE_W - 21.0, 62.0), 3750, 4700) }
+    } else { write(mut v, "closed", "Closed while you did something else", 78.0, 104.0, 14.0, ASH, eased(t, 5000, 5300)) }
+}
+
+priv fn play_keep<Msg>(mut v: ui.View<Msg>, mut d: Drawing, t: u64) {
+    let (one, two) = (eased(t, 1600, 2000), eased(t, 2000, 2400))
+    if one > 0.0 {
+        let y = 46.0 + 16.0 * (1.0 - one)
+        sheet(mut v, "list", 0.0, y, 226.0, 138.0, PAPER, 12.0)
+        write(mut v, "listname", "Packing", 16.0, y + 12.0, 14.0, ASH, one)
+        for (i, name, when) in [(0u64, "Passport", 3300u64), (1, "Charger", 4100), (2, "Swimsuit", 9999)] {
+            let row = y + 42.0 + i.to_f32() * 30.0
+            let done = eased(t, when, when + 250)
+            sheet(mut v, "box$i", 16.0, row, 18.0, 18.0, if done > 0.0 { BLOOD } else { 0x26161A }, 5.0)
+            if done > 0.0 { d.stroke(20.5, row + 9.5, 24.0, row + 13.0, 2.0, 0xFFFFFF, done); d.stroke(24.0, row + 13.0, 30.0, row + 5.5, 2.0, 0xFFFFFF, done) }
+            write(mut v, "item$i", name, 44.0, row, 14.0, if done > 0.0 { ASH } else { CREAM }, one)
+        }
+    }
+    if two > 0.0 {
+        let y = 46.0 + 16.0 * (1.0 - two)
+        sheet(mut v, "timer", 240.0, y, STAGE_W - 240.0, 84.0, PAPER, 12.0)
+        write(mut v, "timername", "Leave the house", 256.0, y + 12.0, 13.0, ASH, two)
+        let left = 1200 - std.num.max(t, 2000) / 1000 + 2
+        let s = left % 60
+        write(mut v, "clock", "${left / 60}:${if s < 10 { "0" } else { "" }}$s", 256.0, y + 36.0, 28.0, CREAM, two)
+    }
+}
+
+priv fn play_ask<Msg>(mut v: ui.View<Msg>, mut d: Drawing, t: u64) {
+    window(mut v, mut d, "Message to Anna")
+    d.lines(18.0, 92.0, 3)
+    let sent = t >= 4300
+    sheet(mut v, "send", 18.0, 142.0, 76.0, 30.0, if sent { 0x26161A } else { 0x3A161D }, 7.0)
+    write(mut v, "sendname", if sent { "Sent" } else { "Send" }, 38.0, 148.0, 14.0, CREAM, 1.0)
+    let ask = eased(t, 2500, 2800) * (1.0 - eased(t, 4300, 4500))
+    if ask > 0.0 {
+        let down: f32 = if t > 3900 && t < 4200 { 1.5 } else { 0.0 }
+        sheet(mut v, "card", 122.0, 128.0, 262.0, 42.0, 0x0B0708, 12.0)
+        sheet(mut v, "tab", 134.0, 137.0 + down, 40.0, 24.0, BLOOD, 6.0)
+        write(mut v, "tabname", "Tab", 143.0, 140.0 + down, 13.0, 0xFFFFFF, ask)
+        write(mut v, "yes", "Send it", 184.0, 139.0, 14.0, CREAM, ask)
+        sheet(mut v, "esc", 260.0, 137.0, 40.0, 24.0, 0x26161A, 6.0)
+        write(mut v, "escname", "Esc", 269.0, 140.0, 13.0, CREAM, ask)
+        write(mut v, "no", "No", 310.0, 139.0, 14.0, CREAM, ask)
+    }
+    if t < 4600 { d.pointer(t, (300.0, 90.0), (84.0, 162.0), 1400, 2500) }
+}

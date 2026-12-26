@@ -6,19 +6,19 @@ priv enum SetupMsg { Desktop, Startup, All, Go, Open, Close, Beat }
 /// `old` is the version that is there already, or "".
 priv enum Stage2 { Ask, Working, Done, Failed { why: str } }
 
-priv struct SetupState { removing: bool, old: str, stage: Stage2, desktop: bool, startup: bool, all: bool, go: bool, open: bool, close: bool, now: u64 }
+priv struct SetupState { removing: bool, old: str, stage: Stage2, desktop: bool, startup: bool, all: bool, go: bool, open: bool, close: bool, beat: Beat }
 
 /// Installs what `parcel` holds, once the person wants it. True if they want to open it now. Use it on the first thread.
 pub fn show_setup(parcel: Parcel) -> bool needs { std.Unsafe, std.sys.Env, std.sys.Fs, Win32, Com, Frames, Gpu, Ui, Tray, Programs, Shelf, ui.WindowHost } {
     let old = installed_version()
     let desktop = old.is_empty() || is_on_desktop()
-    let s = SetupState { removing: false, old, stage: .Ask, desktop, startup: starts_with_windows(), all: false, go: false, open: false, close: false, now: 0 }
+    let s = SetupState { removing: false, old, stage: .Ask, desktop, startup: starts_with_windows(), all: false, go: false, open: false, close: false, beat: STILL }
     run_setup(mut s, |s| parcel.install(Wish { desktop: s.desktop, startup: s.startup }))
     s.open
 }
 
 pub fn show_uninstall() needs { std.Unsafe, std.sys.Env, std.sys.Fs, Win32, Gpu, Ui, Tray, Programs, Shelf, ui.WindowHost } {
-    let s = SetupState { removing: true, old: installed_version(), stage: .Ask, desktop: false, startup: false, all: false, go: false, open: false, close: false, now: 0 }
+    let s = SetupState { removing: true, old: installed_version(), stage: .Ask, desktop: false, startup: false, all: false, go: false, open: false, close: false, beat: STILL }
     run_setup(mut s, |s| uninstall(s.all))
     if s.stage is .Done { delete_us() }
 }
@@ -27,7 +27,7 @@ pub fn show_uninstall() needs { std.Unsafe, std.sys.Env, std.sys.Fs, Win32, Gpu,
 priv fn run_setup(mut s: SetupState, work: |SetupState| -> str) needs { std.Unsafe, Win32, Gpu, Ui, Tray, Shelf, ui.WindowHost } {
     let r = ui.app.Runner.open<u64, SetupMsg>()
     defer r.close()
-    r.set_idle_wait_ms(30)
+    r.set_idle_wait_ms(8)
     let calm = wants_calm()
     // The window must show that it works before the work holds it up for a second.
     let drawn: u32 = 0
@@ -35,10 +35,10 @@ priv fn run_setup(mut s: SetupState, work: |SetupState| -> str) needs { std.Unsa
     let title = if s.removing { "Remove Blood Rain" } else { "Install Blood Rain" }
     let dressed = false
     loop {
-        if !calm { s.now = Win32.ticks() }
+        if !calm { s.beat.now = Win32.ticks(); if s.beat.since == 0 { s.beat.since = s.beat.now } }
         let open = r.next(mut s, |_s, mut sh| {
             sh.window_with(1, title, ui.app.WindowSpec { kind })
-            sh.every("beat", std.time.millis(33), .Beat)
+            sh.every("beat", std.time.millis(FRAME_MS), .Beat)
         }, |_id, s, mut v| s.draw(mut v), |mut s, move m, mut _c| s.press(move m))
         if !dressed { dressed = dress() }
         // While we are still in front, or Windows would keep what we open next behind the other windows.
@@ -51,6 +51,7 @@ priv fn run_setup(mut s: SetupState, work: |SetupState| -> str) needs { std.Unsa
         s.go = false
         let why = work(s)
         s.stage = if why.is_empty() { .Done } else { .Failed { why } }
+        s.beat.since = s.beat.now
         r.invalidate_all()
     }
 }
@@ -75,7 +76,7 @@ priv fn SetupState.draw(s: SetupState, mut v: ui.View<SetupMsg>) {
         .Done => if s.removing { "Blood Rain is gone" } else { "Blood Rain is installed" }
         .Failed { .. } => "That did not work"
     }
-    page(mut v, s.now, title, |mut v| match s.stage {
+    page(mut v, s.beat, title, |mut v| match s.stage {
         .Ask => {
             let what = if s.removing { "This takes the program away from this PC." } else if s.old == blood_rain.VERSION { "This version is installed already. You can install it again. Your settings stay." } else if updating { "You have version ${s.old}. This is version ${blood_rain.VERSION}. Your settings stay." } else { "An app that uses your computer for you. You say or type what you want." }
             v.text_box("what", what, .Fill, .Fixed(44.0), v.style(words_style(15.0, false, false)))

@@ -1,0 +1,139 @@
+/// How to talk to the models of a ChatGPT plan: the Responses API of OpenAI, always as a stream, with our tools in a group.
+namespace blood_rain.win
+
+const USAGE_OVER: str = "Your ChatGPT plan has reached a limit. You can see when it is back, or raise the limit, at chatgpt.com/settings/usage."
+priv const TOO_EARLY: str = "The answer of ChatGPT ended too early. Try it once more."
+
+/// `words` and `pictures` as for `body_of`.
+fn plan_body(m: Model, rules: str, words: str, pictures: Vec<Vec<u8>>) -> str {
+    let out = "{\"model\":${std.json.encode(m.name)},\"store\":false,\"stream\":true,\"reasoning\":{\"effort\":${std.json.encode(if m.effort.is_empty() { "low" } else { m.effort })}},"
+    if !m.tier.is_empty() { out.push("\"service_tier\":${std.json.encode(m.tier)},") }
+    out.push("\"instructions\":${std.json.encode(rules)},\"tools\":[{\"type\":\"namespace\",\"name\":\"screen\",\"description\":\"All that you can do for the person.\",\"tools\":${flat_tools(m.helped)}}],")
+    out.push("\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":${std.json.encode(words)}}")
+    for i in 0..pictures.len() {
+        if i == 1 { out.push(",{\"type\":\"input_text\",\"text\":${std.json.encode(DESK_HELP)}}") }
+        out.push(",{\"type\":\"input_image\",\"image_url\":\"data:image/jpeg;base64,")
+        std.enc.push_base64(mut out, pictures[i], pictures[i].len(), .Standard)
+        out.push("\"}")
+    }
+    out.push("]}]}")
+    out
+}
+
+/// Our tools as this API wants them: the function lies open, and optional things stay optional.
+priv fn flat_tools(helped: bool) -> str {
+    let all = std.json.Value.parse(blood_rain.tools(helped)) catch { std.json.Bad { .. } => return "[]" }
+    let out = "["
+    for i in 0..all.len() {
+        let .Some(tool) = all.at_view(i) else { continue }
+        let .Some(f) = tool.get_view("function") else { continue }
+        let text = std.json.encode(f)
+        if i > 0 { out.push(",") }
+        out.push("{\"type\":\"function\",\"strict\":false,${text[1..text.len()]}")
+    }
+    out.push("]")
+    out
+}
+
+/// Sends a question and waits for the first byte of the answer. If OpenAI does not take the key any more, it is renewed once.
+fn Wire.ask_plan(l: Wire, m: Model, body: str) -> Result<(u64, u32), str> needs { Vault } {
+    let (mine, bad) = (m.clone(), "")
+    loop {
+        mine.key = match plan_key(bad) { .Ok(k) => move k, .Err(why) => return .Err(why) }
+        let (call, status) = match l.post(mine, std.bytes.of_str(body)) { .Ok(x) => x, .Err(code) => return .Err("OpenAI cannot be reached (Windows error $code).") }
+        if status != 401 || !bad.is_empty() { return .Ok((call, status)) }
+        drop_call(call)
+        bad = mine.key.clone()
+    }
+}
+
+/// Adds what one event brings. Gives what went wrong, or "".
+fn Reply.follow(mut r: Reply, v: std.json.Value) -> str {
+    let kind = text_of(v, "type")
+    if kind == "response.completed" { r.over = true }
+    if kind == "response.output_item.done" {
+        let .Some(item) = v.get_view("item") else { return "" }
+        if text_of(item, "type") != "function_call" { return "" }
+        let args = text_of(item, "arguments")
+        r.names.push(text_of(item, "name"))
+        r.args.push(if args.is_empty() { "{}" } else { args })
+    }
+    if kind == "response.failed" || kind == "response.incomplete" || kind == "error" { plan_trouble(0, v) } else { "" }
+}
+
+/// What the person should know about a no from OpenAI. `status` is 0 if it came in the middle of an answer.
+fn plan_trouble(status: u32, v: std.json.Value) -> str {
+    let code = code_in(v)
+    if code == "subscription_sharing_usage_limit_exceeded" { return USAGE_OVER }
+    if code == "subscription_sharing_user_not_eligible" { return "OpenAI does not let this account use its ChatGPT plan in other apps. Choose another account, or another thinker." }
+    if code == "subscription_sharing_usage_unavailable" || code == "subscription_sharing_user_unavailable" || status == 503 { return "ChatGPT is not available now. Try again in a few minutes." }
+    if status == 401 { return SIGNED_OUT }
+    "ChatGPT did not answer${if status == 0 { "" } else { " ($status)" }}. ${words_in(v)}"
+}
+
+/// The part of an answer that speaks about the trouble. It can lie in three places.
+priv fn trouble_part(v: std.json.Value) -> std.json.Value {
+    if v.get_view("response") is .Some(r) { return trouble_part(r) }
+    if v.get_view("error") is .Some(e) { if !(e is .Null) { return e.to_owned() } }
+    v.clone()
+}
+
+/// The name that OpenAI has for the trouble, or "".
+fn code_in(v: std.json.Value) -> str {
+    let part = trouble_part(v)
+    if part.as_str() is .Some(s) { "$s" } else { text_of(part, "code") }
+}
+
+/// Its words about it, or "".
+fn words_in(v: std.json.Value) -> str {
+    let part = trouble_part(v)
+    for name in ["message", "detail"] { let s = text_of(part, name); if !s.is_empty() { return cut(s) } }
+    text_of(v, "error_description")
+}
+
+/// The usual model for this account: a Luna, because it is quick, or else the first one that OpenAI shows.
+fn usual_model(m: Model) -> str needs { Vault } {
+    let ask = Model.on_plan("")
+    ask.route = "/models"
+    ask.key = match plan_key("") { .Ok(k) => move k, .Err(_) => return USUAL }
+    let .Some(wire) = Wire.open(ask) else { return USUAL }
+    let got = wire.ask(ask, "", [])
+    wire.close()
+    let .Ok(x) = move got else { return USUAL }
+    let v = std.json.Value.parse(x.1) catch { std.json.Bad { .. } => return USUAL }
+    let .Some(list) = v.get_view("models") else { return USUAL }
+    let first = ""
+    for i in 0..list.len() {
+        let .Some(one) = list.at_view(i) else { continue }
+        if text_of(one, "visibility") != "list" { continue }
+        let slug = text_of(one, "slug")
+        if slug.contains("luna") { return slug }
+        if first.is_empty() { first = move slug }
+    }
+    if first.is_empty() { USUAL } else { first }
+}
+priv const USUAL: str = "gpt-6-luna"
+
+/// Asks for one of our tools, to see that all of it works. Gives what is wrong, or "".
+fn try_plan(m: Model) -> str needs { Vault } {
+    let .Some(wire) = Wire.open(m) else { return "OpenAI cannot be reached." }
+    let sent = wire.ask_plan(m, plan_body(m, PROBE_RULES, PROBE, []))
+    defer wire.close()
+    let (call, status) = match move sent { .Ok(x) => x, .Err(why) => return why }
+    defer drop_call(call)
+    let (raw, reply) = (std.bytes.Bytes.new(), Reply.new())
+    loop {
+        let .Some(piece) = next_piece(call) else { return TOO_EARLY }
+        raw.push_bytes(piece)
+        if piece.is_empty() || raw.len() > MOST_BYTES { break }
+    }
+    let text = raw.to_str() ?? ""
+    if status != 200 { return plan_refusal(status, text) }
+    let bad = reply.read_rows(text, true)
+    if !bad.is_empty() { return bad }
+    if !reply.over { return TOO_EARLY }
+    if reply.names.contains("rest") { "" } else { "The model ${m.name} did not use a tool when it was asked to. Choose another model in the settings." }
+}
+
+/// The same for an answer that is a no from the start.
+fn plan_refusal(status: u32, text: str) -> str { plan_trouble(status, std.json.Value.parse(text) catch { std.json.Bad { .. } => .Null }) }

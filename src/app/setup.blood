@@ -3,9 +3,10 @@ namespace blood_rain.app
 
 /// Waits for the thinker and the fast model. `pages` get what to show. Without a `window` a trouble is the end.
 /// `.None` if there is nothing to start, and then the last page says why.
-fn get_ready(mut set: Settings, keys: str, pages: std.sync.Channel<blood_rain.win.Page>, answers: std.sync.Channel<blood_rain.win.Choice>, window: bool) -> Option<Models> needs { std.sys.Fs, blood_rain.win.Ui, blood_rain.win.Safe, Senses, blood_rain.win.Win32 } {
+fn get_ready(mut set: Settings, keys: str, pages: std.sync.Channel<blood_rain.win.Page>, answers: std.sync.Channel<blood_rain.win.Choice>, window: bool) -> Option<Models> needs { std.sys.Random, blood_rain.win.Ui, Senses, blood_rain.win.Win32 } {
     let chosen = env("URL").is_empty()
-    let (fresh, saved) = (false, true)
+    // `fresh` if anything was chosen here at all, and `chosen_now` until that was tried.
+    let (fresh, chosen_now, saved) = (false, false, true)
     let models = Models.from_settings(set, chosen)
     let why = ""
     // The person pressed "Change" in the settings.
@@ -15,28 +16,37 @@ fn get_ready(mut set: Settings, keys: str, pages: std.sync.Channel<blood_rain.wi
         if ask || models.thinker.url.is_empty() || !why.is_empty() {
             let _ = pages.send(.Choose { why: why.clone() })
             if !window { return .None }
-            match answers.recv() catch { std.sync.ChannelClosed { .. } => return .None } {
-                .Use { url, model, key } => { set.use_thinker(url, model, key); fresh = true }
+            let answer = answers.recv() catch { std.sync.ChannelClosed { .. } => return .None }
+            // A second press on Cancel, which came when the waiting was over already.
+            while answer is .Skip { answer = answers.recv() catch { std.sync.ChannelClosed { .. } => return .None } }
+            match move answer {
+                .Use { url, model, key } => { set.use_thinker(url, model, key); fresh = true; chosen_now = true }
                 _ => return .None
             }
             chosen = true
             ask = false
             models = Models.from_settings(set, chosen)
         }
-        let _ = pages.send(.Wait { what: "Connecting to your thinker", part: -1.0, can_skip: false })
-        why = models.problem(pages)
+        let _ = pages.send(.Wait { what: "Connecting to your thinker", part: -1.0, out: "" })
+        why = models.problem(chosen_now, pages, answers)
         if why.is_empty() { break }
+        chosen_now = false
+        if why == blood_rain.win.STOPPED { why = ""; ask = true; continue }
         if !chosen { why = "A setting that begins with BLOOD_RAIN does not work. $why" }
     }
+    // The tour comes by itself only once.
+    let first = false
     if fresh {
         // The settings may have changed while the person was signing in.
         let latest = Settings.read()
+        first = latest.chosen("TOURED").is_empty()
+        latest.set("TOURED", "yes")
         latest.use_thinker(set.chosen("URL"), set.chosen("MODEL"), set.chosen("KEY"))
         saved = latest.save()
     }
     let note = models.open_eyes(set.get("QUICK_URL"), pages, answers, window)
     if !saved { note = "Your choice could not be saved, so the next start asks again. $note" }
-    let _ = pages.send(.Ready { note, keys: keys.clone(), ears: !models.ears.url.is_empty(), fresh })
+    let _ = pages.send(.Ready { note, keys: keys.clone(), ears: !models.ears.url.is_empty(), fresh: first })
     .Some(models)
 }
 
@@ -59,7 +69,7 @@ priv fn Models.open_eyes(mut m: Models, wanted: str, pages: std.sync.Channel<blo
             bad
         }
         while done.load(.Acquire) == 0 {
-            while tell.try_recv() is .Ok(d) { let _ = pages.send(.Wait { what: d.what, part: d.part, can_skip: window }) }
+            while tell.try_recv() is .Ok(d) { let _ = pages.send(.Wait { what: d.what, part: d.part, out: if window { "Start without it for now" } else { "" } }) }
             if answers.try_recv() is .Ok(x) { if x is .Skip { skip.store(1, .Release) } }
             blood_rain.win.Win32.sleep(50)
         }

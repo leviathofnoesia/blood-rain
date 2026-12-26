@@ -60,11 +60,12 @@ fn bar<Msg>(mut v: ui.View<Msg>, part: f32) {
     })
 }
 
-/// A whole window: the picture, the title, and `body` below it. `now` moves the rain.
-fn page<Msg>(mut v: ui.View<Msg>, now: u64, title: str, body: |mut ui.View<Msg>|) {
+/// A whole window: the picture, the title, and `body` below it, which come up together on each new page.
+fn page<Msg>(mut v: ui.View<Msg>, b: Beat, title: str, body: |mut ui.View<Msg>|) {
     v.col("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: paint(NIGHT) }) }) { mut v =>
-        v.row("sky", ui.Box { w: .Fixed { pt: PAGE_W }, h: .Fixed { pt: TOP_H }, style: v.style(ui.Style { blocks_input: false }) }, |mut v| v.tris(scene(now)))
-        v.col("page", ui.Box { h: .Fill, gap: 12.0, style: v.style(ui.Style { pad: ui.Insets { left: SIDE, right: SIDE, top: 14.0, bottom: 24.0 } }) }) { mut v =>
+        v.row("sky", ui.Box { w: .Fixed { pt: PAGE_W }, h: .Fixed { pt: TOP_H }, style: v.style(ui.Style { blocks_input: false }) }, |mut v| v.tris(scene(b)))
+        let up = eased(b.age(), 60, 420)
+        v.col("page", ui.Box { h: .Fill, gap: 12.0, style: v.style(ui.Style { opacity: up, pad: ui.Insets { left: SIDE, right: SIDE, top: 14.0 + 14.0 * (1.0 - up), bottom: 24.0 } }) }) { mut v =>
             v.text("title", title, v.style(words_style(24.0, true, false)))
             body(mut v)
         }
@@ -73,7 +74,7 @@ fn page<Msg>(mut v: ui.View<Msg>, now: u64, title: str, body: |mut ui.View<Msg>|
 
 /// The edges of triangles are soft, so what is behind shines through where two of them meet. Solid things are therefore drawn a second time,
 /// cut in other places.
-priv fn Drawing.solid(mut d: Drawing, y: f32, h: f32, top: u32, low: u32) {
+fn Drawing.solid(mut d: Drawing, y: f32, h: f32, top: u32, low: u32) {
     d.band(0.0, y, PAGE_W, h, ink(top, 1.0), ink(low, 1.0))
     let (a, b, c, e) = (Dot { x: 0.0, y, ink: ink(top, 1.0) }, Dot { x: PAGE_W, y, ink: ink(top, 1.0) }, Dot { x: PAGE_W, y: y + h, ink: ink(low, 1.0) }, Dot { x: 0.0, y: y + h, ink: ink(low, 1.0) })
     d.tri(a, b, e)
@@ -85,17 +86,17 @@ priv fn ink(rgb: u32, alpha: f32) -> simd<f16, 4> {
     std.simd.f16x4.from_array([(c.r * alpha).to_f16(), (c.g * alpha).to_f16(), (c.b * alpha).to_f16(), alpha.to_f16()])
 }
 
-priv struct Drawing { all: Vec<ui.engine.TriInst> }
-@derive(Copy) priv struct Dot { x: f32, y: f32, ink: simd<f16, 4> }
+struct Drawing { all: Vec<ui.engine.TriInst> }
+@derive(Copy) struct Dot { x: f32, y: f32, ink: simd<f16, 4> }
 
-priv fn Dot.place(p: Dot) -> simd<f32, 2> { std.simd.f32x2.from_array([p.x, p.y]) }
+fn Dot.place(p: Dot) -> simd<f32, 2> { std.simd.f32x2.from_array([p.x, p.y]) }
 
-priv fn Drawing.tri(mut d: Drawing, a: Dot, b: Dot, c: Dot) {
+fn Drawing.tri(mut d: Drawing, a: Dot, b: Dot, c: Dot) {
     d.all.push(ui.engine.TriInst { a: a.place(), b: b.place(), c: c.place(), ink_a: a.ink, ink_b: b.ink, ink_c: c.ink, meta: std.simd.u32x4.from_array([ui.engine.NO_CLIP, 0, 0, 0]) })
 }
 
 /// A box whose colour goes from `top` to `low`.
-priv fn Drawing.band(mut d: Drawing, x: f32, y: f32, w: f32, h: f32, top: simd<f16, 4>, low: simd<f16, 4>) {
+fn Drawing.band(mut d: Drawing, x: f32, y: f32, w: f32, h: f32, top: simd<f16, 4>, low: simd<f16, 4>) {
     let (a, b, c, e) = (Dot { x, y, ink: top }, Dot { x: x + w, y, ink: top }, Dot { x: x + w, y: y + h, ink: low }, Dot { x, y: y + h, ink: low })
     d.tri(a, b, c)
     d.tri(a, c, e)
@@ -105,9 +106,9 @@ priv fn Drawing.band(mut d: Drawing, x: f32, y: f32, w: f32, h: f32, top: simd<f
 priv fn chance(i: u64, salt: u64) -> f32 { ((i * 7919 + salt * 104729) * 48271 % 2147483647 % 1000).to_f32() / 1000.0 }
 
 /// The night, the red skyline with the sea, the rain and the drop.
-priv fn scene(now: u64) -> Vec<ui.engine.TriInst> {
+priv fn scene(b: Beat) -> Vec<ui.engine.TriInst> {
     let d = Drawing { all: Vec.new() }
-    let line = TOP_H * 0.66
+    let (now, line) = (b.now, TOP_H * 0.66)
     d.solid(0.0, line * 0.45, 0x12060A, 0x2A0710)
     d.solid(line * 0.45, line * 0.55, 0x2A0710, 0xA81229)
     d.solid(line, TOP_H - line, 0x6E0C1C, NIGHT)
@@ -127,7 +128,7 @@ priv fn scene(now: u64) -> Vec<ui.engine.TriInst> {
         let y = fall - (fall / way).floor() * way - long
         if y < TOP_H { d.band(chance(i, 5) * PAGE_W, y, 0.8 + 0.7 * near, std.num.min(long, TOP_H - y), ink(0xF21F38, 0.0), ink(0xFF6A72, 0.25 + 0.5 * near)) }
     }
-    d.drop(PAGE_W * 0.5, line - 26.0, 25.0)
+    d.play(b, PAGE_W * 0.5, line)
     d.all
 }
 
@@ -150,7 +151,7 @@ priv fn glint(i: u64, x: f32, y: f32, r: f32) -> Dot {
 }
 
 /// Our mark: a round drop with a tip, soft at its edge, with one light on it. `r` is its radius.
-priv fn Drawing.drop(mut d: Drawing, x: f32, y: f32, r: f32) {
+fn Drawing.drop(mut d: Drawing, x: f32, y: f32, r: f32) {
     let middle = Dot { x: x - r * 0.3, y: y - r * 0.25, ink: ink(0xFF4055, 1.0) }
     let (gx, gy) = (x - r * 0.42, y - r * 0.05)
     for n in 0..144u64 {

@@ -10,6 +10,7 @@ pub shareable extern service Shelf {
     fn folder(window: u64, which: i32, token: u64, flags: u32, @ptr mut out: [u16]) -> i32 = "SHGetFolderPathW";
     fn find(@ptr class: [u16], @ptr title: [u16]) -> u64 = "FindWindowW";
     fn lock(security: u64, own: i32, @ptr name: [u16]) -> u64 = "CreateMutexW";
+    fn unlock(h: u64) -> i32 = "ReleaseMutex";
     fn let_come_forward(process: i32) -> i32 = "AllowSetForegroundWindow";
     fn tell(window: u64, message: u32, w: u64, l: u64) -> i32 = "PostMessageW";
     @indirect fn word(fp: u64, this: u64, @ptr text: [u16]) -> i32;
@@ -127,7 +128,7 @@ pub fn uninstall(all: bool) -> str needs { std.sys.Env, std.sys.Fs, Programs, Wi
     empty_folder("$folder\\licenses")
     if all {
         let home = std.sys.Env.var("LOCALAPPDATA") ?? "."
-        drop_file("$home\\Blood Rain\\settings.txt")
+        for name in ["settings.txt", "chatgpt.txt"] { drop_file("$home\\Blood Rain\\$name") }
         std.sys.Fs.remove("$home\\Blood Rain") catch { std.sys.IoError { .. } => {} }
         // Never a folder that the person has chosen for the model.
         for name in ["model.safetensors", "model.safetensors.part", "config.json", "config.json.part", "tokenizer.json", "tokenizer.json.part", "calibration.json", "calibration.json.part"] { drop_file("$home\\saccade\\$name") }

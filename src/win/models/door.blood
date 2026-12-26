@@ -1,0 +1,80 @@
+/// Where the browser comes back to after a sign-in. Only programs on this PC can reach it, and it is open only while we wait.
+namespace blood_rain.win
+
+const DOOR_PATH: str = "/auth/callback"
+
+struct Door { socket: u64, port: u16 }
+
+/// What the browser brings back. `error` is empty if all went well.
+struct Caller { code: str, app: str, error: str }
+
+/// `.None` if other programs have all the ports that we try.
+fn Door.open() -> Option<Door> needs { Sockets } {
+    let about: [u64; 64] = [0; 64]
+    let _ = Sockets.start(0x0202, mut about)
+    let s = Sockets.socket(2, 1, 6)
+    if s == NO_SOCKET { return .None }
+    // Nobody else may listen at the same place, and `accept` must not wait.
+    let (yes, at_once) = (1i32, 1u32)
+    let _ = Sockets.set(s, 0xFFFF, -5, mut yes, 4)
+    let _ = Sockets.mode(s, 0x8004667E, mut at_once)
+    for port in [1455u16, 1457, 14550, 24550, 34550, 44550, 54550] {
+        if Sockets.bind(s, Where { family: 2, port: port >> 8 | port << 8, address: 0x0100007F, rest: 0 }, 16) != 0 { continue }
+        if Sockets.listen(s, 8) == 0 { return .Some(Door { socket: s, port }) }
+        break
+    }
+    let _ = Sockets.close(s)
+    .None
+}
+
+fn Door.close(d: Door) needs { Sockets } { let _ = Sockets.close(d.socket) }
+
+/// The browser, if it is there with the `state` that we sent it out with. Everybody else is sent away.
+fn Door.knock(d: Door, state: str) -> Option<Caller> needs { Sockets } {
+    let s = Sockets.accept(d.socket, 0, 0)
+    if s == NO_SOCKET { return .None }
+    defer { let _ = Sockets.close(s) }
+    // A browser also opens connections on which it says nothing.
+    let (wait, patience) = (0u32, 1500i32)
+    let _ = Sockets.mode(s, 0x8004667E, mut wait)
+    for which in [0x1005i32, 0x1006] { let _ = Sockets.set(s, 0xFFFF, which, mut patience, 4) }
+    let (got, part) = (std.bytes.Bytes.new(), Vec.filled(8192, 0u8))
+    while find_end(got.view_of(), 0).is_none() {
+        let n = Sockets.receive(s, mut part, 8192, 0)
+        if n <= 0 || got.len() > 32768 { return .None }
+        got.push_bytes(part.view_of()[0..n.to_u64()])
+    }
+    let caller = d.who(std.text.from_utf8_lossy(got.view_of()), state)
+    let words = if caller is .Some(c) { if c.error.is_empty() { "Go back to Blood Rain. It goes on there by itself." } else { "You are not signed in. Go back to Blood Rain to try again." } } else { "There is nothing here." }
+    let page = "<!doctype html><meta charset=utf-8><title>Blood Rain</title><body style=\"margin:0;min-height:100vh;display:grid;place-items:center;background:#0b0708;color:#f4eeeb;font:20px system-ui\"><p>$words</p>"
+    let head = "HTTP/1.1 ${if caller.is_some() { "200 OK" } else { "404 Not Found" }}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${page.len()}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n"
+    let _ = send_all(s, std.bytes.of_str("$head$page"))
+    // Without this Windows can throw away what the browser has not read yet.
+    let _ = Sockets.finish(s, 1)
+    let _ = Sockets.receive(s, mut part, 8192, 0)
+    caller
+}
+
+priv fn Door.who(d: Door, asked: str, state: str) -> Option<Caller> {
+    let lines = std.text.split(asked, "\r\n")
+    let start = "GET $DOOR_PATH?"
+    let first = lines.get(0) ?? ""
+    if !first.starts_with(start) { return .None }
+    let ours = false
+    for l in lines { if std.text.ascii_lower_str(l) == "host: 127.0.0.1:${d.port}" { ours = true } }
+    let fields = "${first[start.len()..first.find(" HTTP/") ?? first.len()]}"
+    if !ours || field(fields, "state") != state { return .None }
+    let c = Caller { code: field(fields, "code"), app: field(fields, "client_id"), error: field(fields, "error") }
+    if c.code.is_empty() && c.error.is_empty() { c.error = "no code" }
+    .Some(move c)
+}
+
+priv fn field(all: str, name: str) -> str {
+    for f in all.split("&") {
+        if !f.starts_with("$name=") { continue }
+        let out = ""
+        std.url.decode_component(f[name.len() + 1..f.len()], mut out) catch { std.Malformed { .. } => return "" }
+        return out
+    }
+    ""
+}

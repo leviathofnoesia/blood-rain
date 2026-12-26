@@ -1,5 +1,14 @@
-/// What no model may do, whatever it thinks: work for a person who only asks the way, or guess who gets something.
+/// What no model may do, whatever it thinks: work for a person who only asks the way, act before its time, or guess who gets something.
 namespace blood_rain
+
+priv const TOO_SOON: str = "Too early: the person said when to do it. Leave an order that waits for that. Do it now only if it is wanted just once and the picture shows that it has happened already."
+
+/// True if the words speak of something that is still to come. "If" is mostly about now, and the thinker judges that well.
+priv fn says_when(words: str) -> bool {
+    let low = " ${std.text.lower(words).replace(",", " ")} "
+    for w in [" when ", " whenever ", " once ", " as soon as ", " after ", " every time ", " each time "] { if low.contains(w) { return true } }
+    false
+}
 
 /// Lets the thinker's line through, or turns it into a reason to try again. A limit on an order that the person did not
 /// ask for is taken away. `typed` is the box we typed in last and the text, since the person's last words.
@@ -14,6 +23,10 @@ pub fn limited(move e: Event, words: str, story: Story, typed: Option<(str, str)
     let acts = if line.op is .Order { order } { order.op(0).is_some() } else { !line.op.is_harmless() }
     if acts && asks_the_way(words) {
         return .Garbled { request, call: "${line.in_words(.None)}. The person only asked where or how. Show it with draw and do not do it." }
+    }
+    // Some models hear the click and miss the "when". They are told once, and then it is theirs to judge.
+    if !(line.op is .Order { .. }) && acts && says_when(words) && story.done().is_empty() && !story.told(TOO_SOON) {
+        return .Garbled { request, call: "${line.in_words(.None)}. $TOO_SOON" }
     }
     let .Some((field, text)) = typed else { return e }
     let .Some(s) = screen else { return e }

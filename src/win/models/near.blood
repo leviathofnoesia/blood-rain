@@ -10,6 +10,11 @@ pub shareable extern service Sockets {
     fn set(s: u64, level: i32, option: i32, mut value: i32, size: i32) -> i32 = "setsockopt";
     fn tune(s: u64, what: u32, mut value: u32, size: u32, out: u64, room: u32, mut got: u32, later: u64, done: u64) -> i32 = "WSAIoctl";
     fn connect(s: u64, to: Where, size: i32) -> i32 = "connect";
+    fn bind(s: u64, at: Where, size: i32) -> i32 = "bind";
+    fn listen(s: u64, most: i32) -> i32 = "listen";
+    fn accept(s: u64, from: u64, size: u64) -> u64 = "accept";
+    fn mode(s: u64, what: u32, mut on: u32) -> i32 = "ioctlsocket";
+    fn finish(s: u64, how: i32) -> i32 = "shutdown";
     fn send(s: u64, @ptr data: [u8], size: i32, flags: i32) -> i32 = "send";
     fn receive(s: u64, @ptr mut out: [u8], size: i32, flags: i32) -> i32 = "recv";
     fn close(s: u64) -> i32 = "closesocket";

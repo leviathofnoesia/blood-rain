@@ -45,13 +45,15 @@ It answers with text and drawings on the screen. It never speaks.
 1. Download [`Blood-Rain-Setup.exe`](https://github.com/leviathofnoesia/blood-rain/releases/latest/download/Blood-Rain-Setup.exe) and start it. It is only for you, so it asks for no administrator.
 2. Choose who thinks for you:
    - **Use Claude Code.** Needs [Claude Code](https://claude.com/product/claude-code) on this PC. Your subscription pays, and no key is needed.
-   - **Continue with ChatGPT.** The same with [Codex](https://openai.com/codex).
+   - **Continue with ChatGPT.** Your browser opens, and you sign in at OpenAI. Your ChatGPT plan pays, and nothing else has to be installed.
    - **I have an API key**, from OpenAI or any service with OpenAI-style tool calls.
 3. Open the window you want to work in, press **Ctrl+Shift+Space**, and say or type what you want.
 
 If you are not signed in yet, your browser opens for that. If your NVIDIA card can run the fast model, Blood Rain downloads it at the first start, about 4 GB. You can start without it.
 
-A session uses up your plan like any other work with Claude Code or Codex, and the rules of your plan count here too. Blood Rain only starts the program that you installed. It never reads your login.
+A short tour then shows what you can ask for. You find it again in the settings, or with a right click on the drop next to the clock.
+
+A session uses up your plan, and the rules of your plan count here too. For Claude, Blood Rain only starts the Claude Code that you installed and never reads its login. For ChatGPT, OpenAI gives Blood Rain a key of its own. It lies locked on your PC, and you can take it back in the settings of ChatGPT.
 
 The programs are not signed yet. If Windows says "Windows protected your PC", choose **More info** and then **Run anyway**. The SHA-256 of each file stands in the release.
 
@@ -177,11 +179,12 @@ You do not need the environment variables below. They win over the settings. Sta
 
 ## Known limits
 
-- ChatGPT as the thinker is new. The connection was tested, but not yet a whole session.
+- ChatGPT as the thinker is new. The sign-in and single questions were tested with a real plan, but not yet a whole session.
 - It cannot work in windows that run as administrator.
 - Speech was tested with sound files, not yet with a real microphone.
 - Text in Hindi and other scripts of India is drawn wrong.
 - Rules about words, such as "when", "stop" and "how many", know English only.
+- For something that is still to come, say "when" and not "if". "If the upload fails, press Try again" may be done at once.
 - An order that waits for a message can wait for the wrong word if you do not say what the message says.
 
 ## Contribute

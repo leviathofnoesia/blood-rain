@@ -30,7 +30,7 @@ fn change_settings() needs { std.tasks.Tasks, blood_rain.win.Http, blood_rain.wi
     let s = Settings.read()
     let own = env("URL").is_empty()
     let url = s.together("URL", own)
-    let thinker = if url == "claude" { "Claude Code" } else if url == "chatgpt" { "ChatGPT" } else if url.is_empty() { "none yet" } else { url.clone() }
+    let thinker = if url == "claude" { "Claude Code" } else if url == "chatgpt" { blood_rain.win.CHATGPT } else if url.is_empty() { "none yet" } else { url.clone() }
     let keys: u64 = 0
     for i in 0..blood_rain.win.KEYS.len { if blood_rain.win.KEYS[i].0 == s.chosen("HOTKEY") { keys = i } }
     let old = blood_rain.win.Options { thinker, model: s.together("MODEL", own), keys, quick: s.chosen("QUICK_URL") != "none", ears: !s.chosen("EARS_URL").is_empty(), ears_key: "", startup: blood_rain.win.starts_with_windows() }
@@ -52,4 +52,18 @@ fn change_settings() needs { std.tasks.Tasks, blood_rain.win.Http, blood_rain.wi
     }
     if !s.save() { blood_rain.win.complain("The settings cannot be saved in %LOCALAPPDATA%\\Blood Rain."); return }
     if !blood_rain.win.restart_running() { let _ = blood_rain.win.start_us("") }
+}
+
+/// Shows what it can do. The window is the one of the start, as if somebody had just connected a thinker.
+fn show_tour() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.Unsafe, blood_rain.win.Safe, blood_rain.win.Shelf, blood_rain.win.Programs, blood_rain.win.Win32, blood_rain.win.Gpu, blood_rain.win.Ui, blood_rain.win.Tray, ui.WindowHost } {
+    if !blood_rain.win.is_only_one("tour", 0) { return }
+    let s = Settings.read()
+    let keys = s.chosen("HOTKEY")
+    let pages: std.sync.Channel<blood_rain.win.Page> = std.sync.Channel.unbounded()
+    let answers: std.sync.Channel<blood_rain.win.Choice> = std.sync.Channel.unbounded()
+    let _ = pages.send(.Ready { note: "", keys: if keys.is_empty() { blood_rain.win.KEYS[0].0 } else { keys }, ears: !s.chosen("EARS_URL").is_empty(), fresh: true })
+    let _ = blood_rain.win.show_welcome(false, pages, answers)
+    while answers.try_recv() is .Ok(a) { if a is .Settings { let _ = blood_rain.win.start_us("--settings") } }
+    std.sync.Channel.release(move pages)
+    std.sync.Channel.release(move answers)
 }
