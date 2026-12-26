@@ -93,13 +93,12 @@ priv fn Storm.stage(s: Storm) -> Option<Stage> needs { std.Unsafe, Win32, Ui, Co
     let info = ChainInfo { w: wide, h: high, format: 87, stereo: 0, samples: 1, quality: 0, usage: 0x20, buffers: 2, scaling: 0, swap: 3, alpha: 1, flags: 0 }
     if Gpu.chain(method(factory, 24), factory, s.device, info, 0, mut chain) != 0 { return .None }
     let (picture, target) = (0u64, 0u64)
-    let _ = Gpu.nth(method(chain, 9), chain, 0, Guid { a: 0x6F15AAF2, b: 0xD208, c: 0x4E89, d: 0x9C4FD3359548B49A }, mut picture)
+    if Gpu.nth(method(chain, 9), chain, 0, Guid { a: 0x6F15AAF2, b: 0xD208, c: 0x4E89, d: 0x9C4FD3359548B49A }, mut picture) != 0 { return .None }
     if Gpu.pair(method(s.device, 9), s.device, picture, 0, mut target) != 0 { return .None }
     let window = Ui.create(0x00200088, std.sys.utf8_to_utf16_nul("STATIC"), std.sys.utf8_to_utf16_nul("Blood Rain"), 0x80000100, m.all.left, m.all.top, w, h, 0, 0, 0, 0)
     let (composer, onto, visual) = (0u64, 0u64, 0u64)
     if Gpu.composer(0, Guid { a: 0xC37EA93A, b: 0xE7AA, c: 0x450D, d: 0xF30704CB46976FB1 }, mut composer) != 0 { let _ = Ui.destroy(window); return .None }
-    let _ = Gpu.target(method(composer, 6), composer, window, 1, mut onto)
-    let _ = Gpu.make(method(composer, 7), composer, mut visual)
+    if Gpu.target(method(composer, 6), composer, window, 1, mut onto) != 0 || Gpu.make(method(composer, 7), composer, mut visual) != 0 { let _ = Ui.destroy(window); return .None }
     let _ = Gpu.give(method(visual, 15), visual, chain)
     let _ = Gpu.stretch(method(visual, 8), visual, [w.to_f32() / wide.to_f32(), 0.0, 0.0, h.to_f32() / high.to_f32(), 0.0, 0.0])
     let _ = Gpu.give(method(onto, 3), onto, visual)

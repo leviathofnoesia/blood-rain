@@ -8,15 +8,19 @@ fn get_ready(mut set: Settings, keys: str, pages: std.sync.Channel<blood_rain.wi
     let (fresh, saved) = (false, true)
     let models = Models.from_settings(set, chosen)
     let why = ""
+    // The person pressed "Change" in the settings.
+    let ask = window && !set.chosen("CHOOSE").is_empty()
+    if ask { set.set("CHOOSE", ""); let _ = set.save() }
     loop {
-        if models.thinker.url.is_empty() || !why.is_empty() {
+        if ask || models.thinker.url.is_empty() || !why.is_empty() {
             let _ = pages.send(.Choose { why: why.clone() })
             if !window { return .None }
             match answers.recv() catch { std.sync.ChannelClosed { .. } => return .None } {
-                .Use { url, model, key } => { set.use_thinker(url, model, key); saved = set.save(); fresh = true }
+                .Use { url, model, key } => { set.use_thinker(url, model, key); fresh = true }
                 _ => return .None
             }
             chosen = true
+            ask = false
             models = Models.from_settings(set, chosen)
         }
         let _ = pages.send(.Wait { what: "Connecting to your thinker", part: -1.0, can_skip: false })
@@ -24,6 +28,7 @@ fn get_ready(mut set: Settings, keys: str, pages: std.sync.Channel<blood_rain.wi
         if why.is_empty() { break }
         if !chosen { why = "A setting that begins with BLOOD_RAIN does not work. $why" }
     }
+    if fresh { saved = set.save() }
     let note = models.open_eyes(set.get("QUICK_URL"), pages, answers, window)
     if !saved { note = "Your choice could not be saved, so the next start asks again. $note" }
     let _ = pages.send(.Ready { note, keys: keys.clone(), ears: !models.ears.url.is_empty(), fresh })

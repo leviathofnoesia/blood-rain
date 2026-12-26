@@ -60,6 +60,9 @@ fn Overlay.read_home(o: Overlay, m: Msg) -> Option<Press> needs { Win32, Ui, Tra
 
 priv fn running_home() -> u64 needs { Shelf } { Shelf.find(wide("STATIC"), wide(HOME)) }
 
+/// False if another copy still holds `name` after `ms`. Whoever gets it holds it until its first thread ends, so ask on that one.
+pub fn is_only_one(name: str, ms: u32) -> bool needs { Shelf, Programs } { let h = Shelf.lock(0, 0, wide("Blood Rain $name")); h == 0 || Programs.wait(h, ms) != 0x102 }
+
 /// True if Blood Rain already runs.
 pub fn is_running() -> bool needs { Shelf } { running_home() != 0 }
 

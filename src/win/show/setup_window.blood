@@ -10,7 +10,9 @@ priv struct SetupState { removing: bool, old: str, stage: Stage2, desktop: bool,
 
 /// Installs what `parcel` holds, once the person wants it. True if they want to open it now. Use it on the first thread.
 pub fn show_setup(parcel: Parcel) -> bool needs { std.Unsafe, std.sys.Env, std.sys.Fs, Win32, Com, Frames, Gpu, Ui, Tray, Programs, Shelf, ui.WindowHost } {
-    let s = SetupState { removing: false, old: installed_version(), stage: .Ask, desktop: true, startup: starts_with_windows(), all: false, go: false, open: false, close: false, now: 0 }
+    let old = installed_version()
+    let desktop = old.is_empty() || is_on_desktop()
+    let s = SetupState { removing: false, old, stage: .Ask, desktop, startup: starts_with_windows(), all: false, go: false, open: false, close: false, now: 0 }
     run_setup(mut s, |s| parcel.install(Wish { desktop: s.desktop, startup: s.startup }))
     s.open
 }

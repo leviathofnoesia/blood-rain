@@ -38,14 +38,16 @@ fn refuse(text: str, alone: bool) -> u8 needs { std.sys.Stdio, blood_rain.win.Ui
 
 /// `chosen` if the person has just chosen a thinker in the window, which then wins over the environment.
 fn Models.from_settings(s: Settings, chosen: bool) -> Models needs { std.sys.Env, blood_rain.win.Win32 } {
-    let ears = blood_rain.win.Model.at(s.get("EARS_URL"), s.get("EARS_KEY"), s.get("EARS_MODEL"))
+    let own_ears = env("EARS_URL").is_empty()
+    let ears = blood_rain.win.Model.at(s.together("EARS_URL", own_ears), s.together("EARS_KEY", own_ears), s.together("EARS_MODEL", own_ears))
     ears.route = if blood_rain.win.is_along(ears) { "" } else { "/audio/transcriptions" }
     ears.patience_ms = 15000
     // Saccade is added once it runs.
     let url = s.get("QUICK_URL")
-    let fast = blood_rain.win.Model.at(if url == "saccade" || url == "none" { "" } else { url }, s.get("QUICK_KEY"), s.get("QUICK_MODEL"))
+    let own_quick = env("QUICK_URL").is_empty()
+    let fast = blood_rain.win.Model.at(if url == "saccade" || url == "none" { "" } else { url }, s.together("QUICK_KEY", own_quick), s.together("QUICK_MODEL", own_quick))
     fast.route = "/systemone"
-    let thinker = blood_rain.win.Model.at(s.thinker("URL", chosen), s.thinker("KEY", chosen), s.thinker("MODEL", chosen))
+    let thinker = blood_rain.win.Model.at(s.together("URL", chosen), s.together("KEY", chosen), s.together("MODEL", chosen))
     thinker.effort = env("EFFORT")
     thinker.tier = env("TIER")
     thinker.header = env("HEADER").replace("{session}", "blood-rain-${blood_rain.win.Win32.ticks()}-${blood_rain.win.Win32.thread_id()}")
@@ -81,6 +83,10 @@ fn start() -> u8 needs { std.sys.Stdio, blood_rain.win.Shelf, blood_rain.win.Gpu
     if words == "--settings" || (words.is_empty() && blood_rain.win.is_running()) { change_settings(); return 0 }
     let quiet = words == "--background"
     if quiet { if blood_rain.win.is_running() { return 0 }; words = "" }
+    // Until the drop is there, `is_running` does not know of another copy. One that is about to end gets a moment for it.
+    if words.is_empty() && !blood_rain.win.is_only_one("start", 3000) {
+        return if quiet { 0 } else { refuse("Blood Rain is open already, or it still starts. Look for its window, or for the drop next to the clock.", alone) }
+    }
     let parts: std.sync.Channel<blood_rain.win.KitAsk> = std.sync.Channel.unbounded()
     let pressed: std.sync.Channel<blood_rain.win.Pressed> = std.sync.Channel.unbounded()
     let pages: std.sync.Channel<blood_rain.win.Page> = std.sync.Channel.unbounded()

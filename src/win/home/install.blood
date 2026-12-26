@@ -3,12 +3,13 @@ namespace blood_rain.win
 
 pub shareable extern service Shelf {
     fn write_text(root: u64, @ptr key: [u16], @ptr name: [u16], kind: u32, @ptr value: [u16], bytes: u32) -> i32 = "RegSetKeyValueW";
-    fn write_number(root: u64, @ptr key: [u16], @ptr name: [u16], kind: u32, value: u32, bytes: u32) -> i32 = "RegSetKeyValueW";
+    fn write_number(root: u64, @ptr key: [u16], @ptr name: [u16], kind: u32, @ptr value: [u32], bytes: u32) -> i32 = "RegSetKeyValueW";
     fn read_text(root: u64, @ptr key: [u16], @ptr name: [u16], what: u32, kind: u64, @ptr mut out: [u16], mut bytes: u32) -> i32 = "RegGetValueW";
     fn drop_value(root: u64, @ptr key: [u16], @ptr name: [u16]) -> i32 = "RegDeleteKeyValueW";
     fn drop_key(root: u64, @ptr key: [u16]) -> i32 = "RegDeleteTreeW";
     fn folder(window: u64, which: i32, token: u64, flags: u32, @ptr mut out: [u16]) -> i32 = "SHGetFolderPathW";
     fn find(@ptr class: [u16], @ptr title: [u16]) -> u64 = "FindWindowW";
+    fn lock(security: u64, own: i32, @ptr name: [u16]) -> u64 = "CreateMutexW";
     fn let_come_forward(process: i32) -> i32 = "AllowSetForegroundWindow";
     fn tell(window: u64, message: u32, w: u64, l: u64) -> i32 = "PostMessageW";
     @indirect fn word(fp: u64, this: u64, @ptr text: [u16]) -> i32;
@@ -39,6 +40,9 @@ priv fn read_value(key: str, name: str) -> str needs { Shelf } {
 }
 
 priv fn write_value(key: str, name: str, value: str) -> bool needs { Shelf } { let v = wide(value); Shelf.write_text(ME, wide(key), wide(name), 1, v, (v.len() * 2).to_u32()) == 0 }
+
+/// True if Blood Rain lies on the desktop.
+fn is_on_desktop() -> bool needs { std.sys.Fs, Shelf } { bytes_of(shortcut_path(16)) > 0 }
 
 /// True if it starts together with Windows.
 pub fn starts_with_windows() -> bool needs { Shelf } { !read_value(AT_START, "Blood Rain").is_empty() }
@@ -86,17 +90,17 @@ pub fn Parcel.install(p: Parcel, wish: Wish) -> str needs { std.Unsafe, std.sys.
         size += f.bytes.len()
     }
     if !make_shortcut(2, folder) { return "Windows did not let us add Blood Rain to the Start menu." }
-    if wish.desktop { let _ = make_shortcut(16, folder) }
+    if wish.desktop { let _ = make_shortcut(16, folder) } else { drop_file(shortcut_path(16)) }
     let _ = start_at_login(wish.startup, "$folder\\$PROGRAM")
     let lines = [("DisplayName", "Blood Rain"), ("DisplayVersion", blood_rain.VERSION), ("Publisher", "leviathofnoesia"), ("DisplayIcon", "$folder\\$PROGRAM"), ("InstallLocation", folder.clone()), ("UninstallString", "\"$folder\\$PROGRAM\" --uninstall"), ("URLInfoAbout", PAGE)]
     for (name, value) in lines { if !write_value(LISTED, name, value) { return "Windows did not let us add Blood Rain to its list of apps." } }
-    for (name, n) in [("NoModify", 1u32), ("NoRepair", 1u32), ("EstimatedSize", (size / 1024).to_u32())] { let _ = Shelf.write_number(ME, wide(LISTED), wide(name), 4, n, 4) }
+    for (name, n) in [("NoModify", 1u32), ("NoRepair", 1u32), ("EstimatedSize", (size / 1024).to_u32())] { let _ = Shelf.write_number(ME, wide(LISTED), wide(name), 4, [n], 4) }
     ""
 }
 
 /// The name of the sound in the parcel. Only the setup program needs it.
 pub const SOUND: str = "storm.wav"
-priv const BUSY: str = "A file of Blood Rain is in use and cannot be replaced. Close Blood Rain, and then try again."
+priv const BUSY: str = "A file of Blood Rain is still in use. Close Blood Rain, and then try again."
 
 /// A file that was open a moment ago can stay locked for a little while.
 priv fn put_file(path: str, bytes: Vec<u8>) -> bool needs { std.sys.Fs, Win32 } {
@@ -113,9 +117,13 @@ priv fn put_file(path: str, bytes: Vec<u8>) -> bool needs { std.sys.Fs, Win32 } 
 pub fn uninstall(all: bool) -> str needs { std.sys.Env, std.sys.Fs, Programs, Win32, Shelf } {
     if !close_running() { return "Blood Rain is still open. Close it, and then try again." }
     let folder = install_folder()
+    // Saccade ends a little later than the program that started it. While it is there, all stays, so that the person can try again.
+    let eyes = "$folder\\saccade.exe"
+    for _ in 0..20u32 { drop_file(eyes); if bytes_of(eyes) == 0 { break }; Win32.sleep(250) }
+    if bytes_of(eyes) > 0 { return BUSY }
     for which in [2i32, 16] { drop_file(shortcut_path(which)) }
     let _ = start_at_login(false, "")
-    for name in ["saccade.exe", "READ ME.txt", "LICENSE.txt"] { drop_file("$folder\\$name") }
+    for name in ["READ ME.txt", "LICENSE.txt"] { drop_file("$folder\\$name") }
     empty_folder("$folder\\licenses")
     if all {
         let home = std.sys.Env.var("LOCALAPPDATA") ?? "."
@@ -132,7 +140,7 @@ pub fn uninstall(all: bool) -> str needs { std.sys.Env, std.sys.Fs, Programs, Wi
 /// The last step, right before this program ends. A program cannot delete itself while it runs, so Windows tries it for half a minute.
 pub fn delete_us() needs { std.sys.Env, Programs, Win32 } {
     let folder = install_folder()
-    let _ = hide_and_run("cmd.exe /d /c \"cd /d \"%TEMP%\" & for /l %i in (1,1,30) do if exist \"$folder\\$PROGRAM\" (ping -n 2 127.0.0.1 >nul & del /q \"$folder\\$PROGRAM\" & rmdir \"$folder\")\"")
+    let _ = hide_and_run("\"${std.sys.Env.var("SystemRoot") ?? "C:\\Windows"}\\System32\\cmd.exe\" /d /c \"cd /d \"%TEMP%\" & for /l %i in (1,1,30) do if exist \"$folder\\$PROGRAM\" (ping -n 2 127.0.0.1 >nul & del /q \"$folder\\$PROGRAM\" & rmdir \"$folder\")\"")
 }
 
 priv fn drop_file(path: str) needs { std.sys.Fs } { std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => {} } }
