@@ -28,17 +28,16 @@ priv fn run_setup(mut s: SetupState, work: |SetupState| -> str) needs { std.Unsa
     let r = ui.app.Runner.open<u64, SetupMsg>()
     defer r.close()
     r.set_idle_wait_ms(8)
-    let calm = wants_calm()
     // The window must show that it works before the work holds it up for a second.
     let drawn: u32 = 0
     let kind = standing(460.0)
     let title = if s.removing { "Remove Blood Rain" } else { "Install Blood Rain" }
     let dressed = false
     loop {
-        if !calm { s.beat.now = Win32.ticks(); if s.beat.since == 0 { s.beat.since = s.beat.now } }
-        let open = r.next(mut s, |_s, mut sh| {
+        if s.beat.step() { r.invalidate_all() }
+        let open = r.next(mut s, |s, mut sh| {
             sh.window_with(1, title, ui.app.WindowSpec { kind })
-            sh.every("beat", std.time.millis(FRAME_MS), .Beat)
+            if !s.beat.off { sh.every("beat", std.time.millis(FRAME_MS), .Beat) }
         }, |_id, s, mut v| s.draw(mut v), |mut s, move m, mut _c| s.press(move m))
         if !dressed { dressed = dress() }
         // While we are still in front, or Windows would keep what we open next behind the other windows.
