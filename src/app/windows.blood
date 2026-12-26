@@ -43,6 +43,8 @@ fn change_settings() needs { std.tasks.Tasks, blood_rain.win.Http, blood_rain.wi
             s.set("HOTKEY", blood_rain.win.KEYS[o.keys].0)
             s.set("QUICK_URL", if o.quick { "" } else { "none" })
             // Another server for speech, which somebody wrote into the file by hand, stays. But a new key is one of OpenAI.
+            // And once it is turned off, its key goes too, so it can never reach OpenAI.
+            if old.ears && !o.ears && s.chosen("EARS_URL") != VOICE_URL { s.set("EARS_KEY", "") }
             if o.ears != old.ears || !o.ears_key.is_empty() { s.set("EARS_URL", if o.ears { VOICE_URL } else { "" }); s.set("EARS_MODEL", if o.ears { VOICE_MODEL } else { "" }) }
             if !o.ears_key.is_empty() { s.set("EARS_KEY", o.ears_key) }
             if !blood_rain.win.start_with_windows(o.startup) { blood_rain.win.complain("Windows did not let us change what starts together with it.") }

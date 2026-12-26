@@ -139,7 +139,8 @@ pub fn uninstall(all: bool) -> str needs { std.sys.Env, std.sys.Fs, Programs, Wi
 
 /// The last step, right before this program ends. A program cannot delete itself while it runs, so Windows tries it for half a minute.
 pub fn delete_us() needs { std.sys.Env, Programs, Win32 } {
-    let folder = install_folder()
+    // `cmd` puts the folder in itself, so no sign in the name of the person can change the command.
+    let folder = "%LOCALAPPDATA%\\Programs\\Blood Rain"
     let _ = hide_and_run("\"${std.sys.Env.var("SystemRoot") ?? "C:\\Windows"}\\System32\\cmd.exe\" /d /c \"cd /d \"%TEMP%\" & for /l %i in (1,1,30) do if exist \"$folder\\$PROGRAM\" (ping -n 2 127.0.0.1 >nul & del /q \"$folder\\$PROGRAM\" & rmdir \"$folder\")\"")
 }
 
