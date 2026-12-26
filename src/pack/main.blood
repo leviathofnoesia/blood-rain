@@ -1,0 +1,166 @@
+/// Makes the two things that people download, on the developer's PC:
+/// `pack <blood-rain.exe> <saccade.exe> <folder with the texts> <folder for the result>`.
+/// The program gets its icon, its name and version, and no terminal. The setup program is the same one with the other files behind it.
+namespace blood_rain.pack
+
+pub shareable extern service Stamp {
+    fn begin(@ptr path: [u16], fresh: i32) -> u64 = "BeginUpdateResourceW";
+    fn put(h: u64, kind: u64, name: u64, language: u16, @ptr bytes: [u8], size: u32) -> i32 = "UpdateResourceW";
+    fn end(h: u64, discard: i32) -> i32 = "EndUpdateResourceW";
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } { provide { std.Unsafe } { provide { Stamp } { pack() } } }
+
+fn pack() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, Stamp } {
+    let (Option.Some(app), Option.Some(saccade), Option.Some(texts), Option.Some(out)) = (std.sys.Env.arg(0), std.sys.Env.arg(1), std.sys.Env.arg(2), std.sys.Env.arg(3)) else { std.sys.Stdio.eprintln("pack <blood-rain.exe> <saccade.exe> <texts> <result>"); return 2 }
+    let program = "$out/blood-rain.exe"
+    let trouble = make(app, saccade, texts, out, program) catch { std.sys.IoError { path, kind, .. } => "$path: $kind" }
+    if trouble.is_empty() { return 0 }
+    std.sys.Stdio.eprintln(trouble)
+    1
+}
+
+/// Gives what went wrong, or "".
+fn make(app: str, saccade: str, texts: str, out: str, program: str) -> str needs { std.sys.Fs, Stamp } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(out)?
+    std.sys.Fs.write(program, ready_to_ship(std.sys.Fs.read(app)?))?
+    if !stamp(program) { return "Windows did not write the icon into $program." }
+    let all: Vec<blood_rain.win.Packed> = Vec.new()
+    all.push(blood_rain.win.Packed { name: "saccade.exe", bytes: std.sys.Fs.read(saccade)? })
+    for name in ["READ ME.txt", "LICENSE.txt", blood_rain.win.SOUND] { all.push(blood_rain.win.Packed { name: name.clone(), bytes: std.sys.Fs.read("$texts/$name")? }) }
+    for x in std.sys.Fs.list("$texts/licenses")? { all.push(blood_rain.win.Packed { name: "licenses\\${x.name}", bytes: std.sys.Fs.read("$texts/licenses/${x.name}")? }) }
+    let parcel = blood_rain.win.Parcel { app: std.sys.Fs.read(program)?, files: move all }
+    std.sys.Fs.write("$out/Blood-Rain-Setup.exe", parcel.join())?
+    ""
+}
+
+fn four(b: Vec<u8>, at: u64) -> u64 { b[at].to_u64() | b[at + 1].to_u64() << 8 | b[at + 2].to_u64() << 16 | b[at + 3].to_u64() << 24 }
+
+/// Changes two places of the finished program that Blood cannot set. It gets no terminal, and Windows takes its own libraries only from
+/// its own folder, never a planted one that lies next to a download.
+fn ready_to_ship(move exe: Vec<u8>) -> Vec<u8> {
+    let pe = four(exe, 60)
+    exe[pe + 92] = 2
+    let (config, parts) = (four(exe, pe + 216), pe + 24 + (four(exe, pe + 20) & 0xFFFF))
+    for i in 0..four(exe, pe + 6) & 0xFFFF {
+        let part = parts + i * 40
+        let (size, start) = (four(exe, part + 8), four(exe, part + 12))
+        if config < start || config >= start + size { continue }
+        // DependentLoadFlags, with LOAD_LIBRARY_SEARCH_SYSTEM32.
+        let at = config - start + four(exe, part + 20) + 78
+        exe[at + 1] = 8
+    }
+    exe
+}
+
+fn stamp(path: str) -> bool needs { Stamp } {
+    let h = Stamp.begin(std.sys.utf8_to_utf16_nul(path), 0)
+    if h == 0 { return false }
+    let (fine, list) = (true, Vec<u8>.new())
+    let sizes: [u64; 7] = [16, 24, 32, 48, 64, 128, 256]
+    for n in [0u64, 1, sizes.len] { two(mut list, n) }
+    for i in 0..sizes.len {
+        let picture = icon(sizes[i])
+        let side = (sizes[i] % 256).to_u8()
+        for b in [side, side, 0, 0] { list.push(b) }
+        two(mut list, 1)
+        two(mut list, 32)
+        two(mut list, picture.len() % 65536)
+        two(mut list, picture.len() / 65536)
+        two(mut list, i + 1)
+        fine = Stamp.put(h, 3, i + 1, 1033, picture, picture.len().to_u32()) != 0 && fine
+    }
+    fine = Stamp.put(h, 14, 1, 1033, list, list.len().to_u32()) != 0 && fine
+    let about = version()
+    fine = Stamp.put(h, 16, 1, 1033, about, about.len().to_u32()) != 0 && fine
+    let manifest = std.bytes.of_str(MANIFEST)
+    fine = Stamp.put(h, 24, 1, 1033, manifest, manifest.len().to_u32()) != 0 && fine
+    Stamp.end(h, 0) != 0 && fine
+}
+
+/// Never ask for an administrator, and use every dot of the screen.
+const MANIFEST: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\"><trustInfo xmlns=\"urn:schemas-microsoft-com:asm.v3\"><security><requestedPrivileges><requestedExecutionLevel level=\"asInvoker\" uiAccess=\"false\"/></requestedPrivileges></security></trustInfo><compatibility xmlns=\"urn:schemas-microsoft-com:compatibility.v1\"><application><supportedOS Id=\"{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}\"/></application></compatibility><application xmlns=\"urn:schemas-microsoft-com:asm.v3\"><windowsSettings><dpiAwareness xmlns=\"http://schemas.microsoft.com/SMI/2016/WindowsSettings\">PerMonitorV2</dpiAwareness><longPathAware xmlns=\"http://schemas.microsoft.com/SMI/2016/WindowsSettings\">true</longPathAware></windowsSettings></application></assembly>"
+
+fn two(mut out: Vec<u8>, n: u64) { out.push((n & 255).to_u8()); out.push((n >> 8 & 255).to_u8()) }
+
+/// A block of the version: its length, the length of the value, 1 for text, the name, and what is inside, each on a border of 4 bytes.
+fn block(name: str, value: Vec<u8>, count: u64, text: bool, inside: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = Vec.new()
+    two(mut out, 0)
+    two(mut out, count)
+    two(mut out, if text { 1 } else { 0 })
+    for u in std.sys.utf8_to_utf16_nul(name) { two(mut out, u.to_u64()) }
+    while out.len() % 4 != 0 { out.push(0) }
+    out.append_copy(value)
+    while out.len() % 4 != 0 { out.push(0) }
+    out.append_copy(inside)
+    let n = out.len()
+    out[0] = (n & 255).to_u8()
+    out[1] = (n >> 8 & 255).to_u8()
+    while out.len() % 4 != 0 { out.push(0) }
+    out
+}
+
+fn version() -> Vec<u8> {
+    let none: Vec<u8> = Vec.new()
+    let strings: Vec<u8> = Vec.new()
+    let lines = [("CompanyName", "leviathofnoesia"), ("FileDescription", "Blood Rain"), ("FileVersion", blood_rain.VERSION), ("InternalName", "blood-rain"), ("LegalCopyright", "MIT licence"), ("OriginalFilename", "blood-rain.exe"), ("ProductName", "Blood Rain"), ("ProductVersion", blood_rain.VERSION)]
+    for (name, value) in lines {
+        let units = std.sys.utf8_to_utf16_nul(value)
+        let raw: Vec<u8> = Vec.new()
+        for u in units { two(mut raw, u.to_u64()) }
+        strings.append_copy(block(name, raw, units.len(), true, none))
+    }
+    let parts: Vec<u64> = Vec.new()
+    for p in blood_rain.VERSION.split(".") { parts.push(std.num.parse_u64(p) ?? 0) }
+    let fixed: Vec<u8> = Vec.new()
+    for n in [0xFEEF04BDu64, 0x10000, parts[0] << 16 | parts[1], parts[2] << 16, parts[0] << 16 | parts[1], parts[2] << 16, 0x3F, 0, 0x40004, 1, 0, 0, 0] { two(mut fixed, n % 65536); two(mut fixed, n / 65536) }
+    let table = block("StringFileInfo", none, 0, true, block("040904B0", none, 0, true, strings))
+    let language: Vec<u8> = Vec.new()
+    two(mut language, 0x0409)
+    two(mut language, 0x04B0)
+    table.append_copy(block("VarFileInfo", none, 0, true, block("Translation", language, 4, false, none)))
+    block("VS_VERSION_INFO", fixed, 52, false, table)
+}
+
+/// The drop as a picture for an icon: 32 bits for each dot, from the lowest line up, and an empty mask.
+fn icon(side: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.new()
+    for n in [40u64, side, side * 2, 1 | 32 << 16, 0, side * side * 4, 0, 0, 0, 0] { two(mut out, n % 65536); two(mut out, n / 65536) }
+    for row in 0..side {
+        for column in 0..side {
+            let (r, g, b, a) = (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+            for k in 0..16u64 {
+                let c = drop_at((column.to_f32() + (k % 4).to_f32() / 4.0 + 0.125) / side.to_f32(), 1.0 - (row.to_f32() + (k / 4).to_f32() / 4.0 + 0.125) / side.to_f32())
+                a += c[3] / 16.0
+                r += c[0] * c[3] / 16.0
+                g += c[1] * c[3] / 16.0
+                b += c[2] * c[3] / 16.0
+            }
+            for x in [b, g, r] { out.push(if a > 0.0 { std.num.clamp(x / a * 255.0, 0.0, 255.0).to_u8() } else { 0 }) }
+            out.push((a * 255.0).to_u8())
+        }
+    }
+    for _ in 0..side * ((side + 31) / 32 * 4) { out.push(0) }
+    out
+}
+
+/// The colour of the drop at a place from 0 to 1: red, green, blue and how solid.
+fn drop_at(x: f32, y: f32) -> [f32; 4] {
+    let (r, end, tip) = (0.315f32, 0.02f32, 0.575f32)
+    let (dx, dy) = (x - 0.5, y - 0.655)
+    // Two circles, the lower one big and the upper one small, with the lines that touch both.
+    let (px, py) = (std.f32.abs(dx), -dy)
+    let b = (r - end) / tip
+    let a = std.f32.sqrt(1.0 - b * b)
+    let k = py * a - px * b
+    let out = if k < 0.0 { std.f32.sqrt(px * px + py * py) - r } else if k > a * tip { std.f32.sqrt(px * px + (py - tip) * (py - tip)) - end } else { px * a + py * b - r }
+    if out > 0.0 { return [0.0, 0.0, 0.0, 0.0] }
+    let far = 1.0 + std.num.max(out / r, -1.0)
+    let light = std.num.clamp(0.62 - (dx * 1.1 + dy * 1.2) / r * 0.42, 0.0, 1.0)
+    let (gx, gy) = ((dx + 0.13 + dy * 0.3) / 0.045, (dy + 0.02) / 0.1)
+    let glint = std.num.clamp(1.6 - (gx * gx + gy * gy) * 1.6, 0.0, 1.0) * 0.9
+    let rim = far * far * far * far * 0.25
+    let red = (0.45 + 0.5 * light) * (1.0 - rim)
+    [red + (1.0 - red) * glint, 0.03 + 0.12 * light * light + (0.85 - 0.1 * light) * glint, 0.09 + 0.12 * light * light + (0.8 - 0.1 * light) * glint, 1.0]
+}

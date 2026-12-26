@@ -1,0 +1,98 @@
+/// The windows that put Blood Rain on this PC and take it away again.
+namespace blood_rain.win
+
+priv enum SetupMsg { Desktop, Startup, All, Go, Open, Close, Beat }
+
+/// `old` is the version that is there already, or "".
+priv enum Stage2 { Ask, Working, Done, Failed { why: str } }
+
+priv struct SetupState { removing: bool, old: str, stage: Stage2, desktop: bool, startup: bool, all: bool, go: bool, open: bool, close: bool, now: u64 }
+
+/// Installs what `parcel` holds, once the person wants it. True if they want to open it now. Use it on the first thread.
+pub fn show_setup(parcel: Parcel) -> bool needs { std.Unsafe, std.sys.Env, std.sys.Fs, Win32, Com, Frames, Gpu, Ui, Tray, Programs, Shelf, ui.WindowHost } {
+    let s = SetupState { removing: false, old: installed_version(), stage: .Ask, desktop: true, startup: starts_with_windows(), all: false, go: false, open: false, close: false, now: 0 }
+    run_setup(mut s, |s| parcel.install(Wish { desktop: s.desktop, startup: s.startup }))
+    s.open
+}
+
+pub fn show_uninstall() needs { std.Unsafe, std.sys.Env, std.sys.Fs, Win32, Gpu, Ui, Tray, Programs, Shelf, ui.WindowHost } {
+    let s = SetupState { removing: true, old: installed_version(), stage: .Ask, desktop: false, startup: false, all: false, go: false, open: false, close: false, now: 0 }
+    run_setup(mut s, |s| uninstall(s.all))
+    if s.stage is .Done { delete_us() }
+}
+
+/// Shows the window until it is closed. `work` gives what went wrong, or "".
+priv fn run_setup(mut s: SetupState, work: |SetupState| -> str) needs { std.Unsafe, Win32, Gpu, Ui, Tray, Shelf, ui.WindowHost } {
+    let r = ui.app.Runner.open<u64, SetupMsg>()
+    defer r.close()
+    r.set_idle_wait_ms(30)
+    let calm = wants_calm()
+    // The window must show that it works before the work holds it up for a second.
+    let drawn: u32 = 0
+    let kind = standing(460.0)
+    let title = if s.removing { "Remove Blood Rain" } else { "Install Blood Rain" }
+    let dressed = false
+    loop {
+        if !calm { s.now = Win32.ticks() }
+        let open = r.next(mut s, |_s, mut sh| {
+            sh.window_with(1, title, ui.app.WindowSpec { kind })
+            sh.every("beat", std.time.millis(33), .Beat)
+        }, |_id, s, mut v| s.draw(mut v), |mut s, move m, mut _c| s.press(move m))
+        if !dressed { dressed = dress() }
+        // While we are still in front, or Windows would keep what we open next behind the other windows.
+        if s.open { let _ = Shelf.let_come_forward(-1) }
+        if !open || s.close || s.open { return }
+        if !s.go { drawn = 0; continue }
+        r.invalidate_all()
+        drawn += 1
+        if drawn < 4 { continue }
+        s.go = false
+        let why = work(s)
+        s.stage = if why.is_empty() { .Done } else { .Failed { why } }
+        r.invalidate_all()
+    }
+}
+
+priv fn SetupState.press(mut s: SetupState, move m: SetupMsg) {
+    match move m {
+        .Desktop => s.desktop = !s.desktop
+        .Startup => s.startup = !s.startup
+        .All => s.all = !s.all
+        .Go => { s.stage = .Working; s.go = true }
+        .Open => s.open = true
+        .Close => s.close = true
+        .Beat => {}
+    }
+}
+
+priv fn SetupState.draw(s: SetupState, mut v: ui.View<SetupMsg>) {
+    let updating = !s.old.is_empty()
+    let title = match s.stage {
+        .Ask => if s.removing { "Remove Blood Rain?" } else if updating { "Update Blood Rain" } else { "Install Blood Rain" }
+        .Working => "One moment"
+        .Done => if s.removing { "Blood Rain is gone" } else { "Blood Rain is installed" }
+        .Failed { .. } => "That did not work"
+    }
+    page(mut v, s.now, title, |mut v| match s.stage {
+        .Ask => {
+            let what = if s.removing { "This takes the program away from this PC." } else if s.old == blood_rain.VERSION { "This version is installed already. You can install it again. Your settings stay." } else if updating { "You have version ${s.old}. This is version ${blood_rain.VERSION}. Your settings stay." } else { "An app that uses your computer for you. You say or type what you want." }
+            v.text_box("what", what, .Fill, .Fixed(44.0), v.style(words_style(15.0, false, false)))
+            if s.removing { ui.kit.switch(mut v, "all", "Also delete my settings and the 4 GB model", s.all, .All, .Dark) } else {
+                ui.kit.switch(mut v, "desktop", "Put it on the desktop", s.desktop, .Desktop, .Dark)
+                ui.kit.switch(mut v, "startup", "Start it together with Windows", s.startup, .Startup, .Dark)
+            }
+            big(mut v, "go", if s.removing { "Remove" } else if updating { "Update" } else { "Install" }, true, .Go)
+            if s.removing { big(mut v, "close", "Keep it", false, .Close) } else { v.text_box("where", "Version ${blood_rain.VERSION}. Only for you, so no administrator is needed.", .Fill, .Fixed(24.0), v.style(words_style(13.0, false, true))) }
+        }
+        .Working => v.text_box("what", if s.removing { "Removing the files" } else { "Copying the files" }, .Fill, .Fixed(48.0), v.style(words_style(15.0, false, false)))
+        .Done => {
+            v.text_box("what", if s.removing { "Thank you for trying it." } else if updating { "Your settings are still there." } else { "Next you choose who thinks for you. You find Blood Rain in the Start menu." }, .Fill, .Fixed(48.0), v.style(words_style(15.0, false, false)))
+            if s.removing { big(mut v, "close", "Close", true, .Close) } else { big(mut v, "open", "Open Blood Rain", true, .Open); big(mut v, "close", "Later", false, .Close) }
+        }
+        .Failed { why } => {
+            v.text_box("why", why, .Fill, .Fixed(72.0), v.style(words_style(15.0, false, false)))
+            big(mut v, "go", "Try again", true, .Go)
+            big(mut v, "close", "Close", false, .Close)
+        }
+    })
+}

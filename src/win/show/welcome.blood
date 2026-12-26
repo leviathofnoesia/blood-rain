@@ -5,42 +5,48 @@ pub enum Page {
     /// `why` says what went wrong before, or is empty.
     Choose { why: str }
     Wait { what: str, part: f64, can_skip: bool }
-    /// `own` if the thinker was chosen here, so it can be changed here too.
-    Ready { note: str, own: bool, ears: bool }
+    /// `keys` start a session. `fresh` if the person has just set it up, and so may not know what to do now.
+    Ready { note: str, keys: str, ears: bool, fresh: bool }
 }
 
-pub enum Choice { Use { url: str, model: str, key: str }, Skip, Change, Go }
+pub enum Choice { Use { url: str, model: str, key: str }, Skip, Settings, Go }
 
-enum WelcomeMsg { Claude, ChatGpt, OpenKey, Back, More, Key(ui.FieldChange), Url(ui.FieldChange), Name(ui.FieldChange), Connect, Skip, Change, Go, Beat }
+enum WelcomeMsg { Claude, ChatGpt, OpenKey, Back, More, Key(ui.FieldChange), Url(ui.FieldChange), Name(ui.FieldChange), Connect, Skip, Settings, Go, Beat }
 
-struct Welcome { page: Page, keys: bool, more: bool, key: ui.TextField, url: ui.TextField, name: ui.TextField, out: Vec<Choice>, until: u64 }
+struct Welcome { page: Page, keys: bool, more: bool, key: ui.TextField, url: ui.TextField, name: ui.TextField, out: Vec<Choice>, until: u64, now: u64 }
 
 /// A window that says all is well goes away by itself.
 priv const READY_MS: u64 = 12000
 
 /// Shows what `pages` say until the person has read that all is ready. Gives false if they closed it before.
-/// `answers` gets what they press. Use it on the first thread.
-pub fn show_welcome(pages: std.sync.Channel<Page>, answers: std.sync.Channel<Choice>) -> bool needs { std.Unsafe, Win32, ui.WindowHost } {
+/// `answers` gets what they press. With `quiet` there is a window only if something must be chosen. Use it on the first thread.
+pub fn show_welcome(quiet: bool, pages: std.sync.Channel<Page>, answers: std.sync.Channel<Choice>) -> bool needs { std.Unsafe, Win32, Gpu, Ui, Tray, ui.WindowHost } {
     let r = ui.app.Runner.open<u64, WelcomeMsg>()
     defer r.close()
     r.set_idle_wait_ms(30)
-    let s = Welcome { page: .Wait { what: "Starting", part: -1.0, can_skip: false }, keys: false, more: false, key: ui.TextField {}, url: ui.TextField { value: "https://api.openai.com/v1" }, name: ui.TextField { value: "gpt-6-luna" }, out: Vec.new(), until: 0 }
+    let calm = wants_calm()
+    let kind = standing(620.0)
+    let dressed = false
+    let seen = !quiet
+    let s = Welcome { page: .Wait { what: "Starting", part: -1.0, can_skip: false }, keys: false, more: false, key: ui.TextField {}, url: ui.TextField { value: "https://api.openai.com/v1" }, name: ui.TextField { value: "gpt-6-luna" }, out: Vec.new(), until: 0, now: 0 }
     loop {
+        if !calm { s.now = Win32.ticks() }
         while pages.try_recv() is .Ok(p) {
-            s.until = if p is .Ready { .. } { Win32.ticks() + READY_MS } else { 0 }
+            if p is .Choose { .. } { seen = true }
+            if p is .Ready { fresh, .. } { if !seen { return true }; s.until = if fresh { ~0 } else { Win32.ticks() + READY_MS } }
             s.page = move p
             r.invalidate_all()
         }
+        if !seen { Win32.sleep(30); continue }
         let open = r.next(mut s, |_s, mut sh| {
-            sh.window_with(1, "Blood Rain", ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size.new(440.0, 400.0) }, screen_share_private: true })
-            sh.every("beat", std.time.millis(200), .Beat)
+            sh.window_with(1, "Blood Rain", ui.app.WindowSpec { kind, screen_share_private: true })
+            if !calm { sh.every("beat", std.time.millis(33), .Beat) }
         }, |_id, s, mut v| s.draw(mut v), |mut s, move m, mut _c| s.press(move m))
+        if !dressed { dressed = dress() }
         let ready = s.page is .Ready { .. }
         for a in std.mem.take(mut s.out) {
-            if a is .Go { return true }
-            let again = a is .Change
             let _ = answers.send(a.clone())
-            if again { return true }
+            if a is .Go | .Settings { return true }
         }
         if ready && Win32.ticks() > s.until { return true }
         if !open { return ready }
@@ -59,7 +65,7 @@ fn Welcome.press(mut s: Welcome, move m: WelcomeMsg) {
         .Name(c) => { let _ = s.name.apply_change(c) }
         .Connect => if !s.key.value.is_empty() || s.more { s.use(std.text.trim(s.url.value), std.text.trim(s.name.value), std.text.trim(s.key.value)) }
         .Skip => s.out.push(.Skip)
-        .Change => s.out.push(.Change)
+        .Settings => s.out.push(.Settings)
         .Go => s.out.push(.Go)
         .Beat => {}
     }
@@ -68,10 +74,6 @@ fn Welcome.press(mut s: Welcome, move m: WelcomeMsg) {
 fn Welcome.use(mut s: Welcome, url: str, model: str, key: str) {
     s.page = .Wait { what: "Connecting", part: -1.0, can_skip: false }
     s.out.push(.Use { url: url.clone(), model: model.clone(), key: key.clone() })
-}
-
-priv fn big(mut v: ui.View<WelcomeMsg>, key: str, label: str, first: bool, move m: WelcomeMsg) {
-    ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind: if first { .Primary } else { .Secondary }, size: .Lg, radius: 8.0, fill: true }, .Dark, move m)
 }
 
 /// OpenAI has approved this look for its button: white, black words, its mark, and "Continue with ChatGPT". The one for Claude Code has the
@@ -85,33 +87,31 @@ priv fn maker(mut v: ui.View<WelcomeMsg>, key: str, label: str, mark: bool, move
 }
 
 fn Welcome.draw(s: Welcome, mut v: ui.View<WelcomeMsg>) {
-    let t = ui.Theme.dark()
-    v.col("root", ui.Box { h: .Fill, gap: 12.0, style: v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(28.0) }) }) { mut v =>
-        let title = match s.page { .Choose { .. } => if s.keys { "Paste your key" } else { "Who should think for you?" }, .Wait { .. } => "One moment", .Ready { .. } => "Ready" }
-        v.text("title", title, v.style(ui.Style { font: ui.Font.sized(24.0, ui.FACE_SEMIBOLD) }))
-        match s.page {
-            .Choose { why } => {
-                if !why.is_empty() { v.text_box("why", why, .Fill, .Fixed(64.0), v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) })) }
-                if s.keys { s.draw_keys(mut v) } else {
-                    maker(mut v, "claude", "Use Claude Code", false, .Claude)
-                    maker(mut v, "chatgpt", "Continue with ChatGPT", true, .ChatGpt)
-                    big(mut v, "key", "I have an API key", false, .OpenKey)
-                    v.text_box("about", "These two use the plan you already have, through Claude Code or Codex on this PC. While you work with Blood Rain, it sends pictures of your screen to the one you choose.", .Fill, .Fixed(80.0), v.style(ui.Style { color: .Some(t.muted) }))
-                }
-            }
-            .Wait { what, part, can_skip } => {
-                v.text_box("what", what, .Fill, .Fixed(64.0), v.style(ui.Style {}))
-                if part >= 0.0 { ui.kit.progress_bar(mut v, "part", part.to_f32(), 384.0, .Dark) }
-                if can_skip { big(mut v, "skip", "Start without it for now", false, .Skip) }
-            }
-            .Ready { note, own, ears } => {
-                v.text_box("how", "Open the window to work in, press Ctrl+Shift+Space, and ${if ears { "say" } else { "type" }} what you want. Press Esc twice to stop it.", .Fill, .Fixed(48.0), v.style(ui.Style {}))
-                if !note.is_empty() { v.text_box("note", note, .Fill, .Fixed(80.0), v.style(ui.Style { color: .Some(t.muted) })) }
-                big(mut v, "go", "OK", true, .Go)
-                if own { big(mut v, "change", "Choose another thinker", false, .Change) }
+    let title = match s.page { .Choose { .. } => if s.keys { "Paste your key" } else { "Who should think for you?" }, .Wait { .. } => "One moment", .Ready { .. } => "Ready" }
+    page(mut v, s.now, title, |mut v| match s.page {
+        .Choose { why } => {
+            if !why.is_empty() { v.text_box("why", why, .Fill, .Fixed(64.0), v.style(words_style(14.0, true, false))) }
+            if s.keys { s.draw_keys(mut v) } else {
+                maker(mut v, "claude", "Use Claude Code", false, .Claude)
+                maker(mut v, "chatgpt", "Continue with ChatGPT", true, .ChatGpt)
+                big(mut v, "key", "I have an API key", false, .OpenKey)
+                v.text_box("about", "The first two use the plan you already have, through Claude Code or Codex on this PC. While you work with Blood Rain, it sends pictures of your screen to the one you choose.", .Fill, .Fixed(80.0), v.style(words_style(13.0, false, true)))
             }
         }
-    }
+        .Wait { what, part, can_skip } => {
+            v.text_box("what", what, .Fill, .Fixed(48.0), v.style(words_style(15.0, false, false)))
+            if part >= 0.0 { bar(mut v, part.to_f32()) }
+            if can_skip { big(mut v, "skip", "Start without it for now", false, .Skip) }
+        }
+        .Ready { note, keys, ears, fresh } => {
+            v.text_box("how", "Open the window to work in, press $keys, and ${if ears { "say" } else { "type" }} what you want. Press Esc twice to stop it.", .Fill, .Fixed(48.0), v.style(words_style(15.0, false, false)))
+            if fresh { v.text_box("try", "Try one of these first:\n\u{201C}Circle the export button\u{201D}\n\u{201C}Where do I change the font?\u{201D}\n\u{201C}Set a timer for five minutes\u{201D}", .Fill, .Fixed(88.0), v.style(words_style(15.0, false, true))) }
+            if !note.is_empty() { v.text_box("note", note, .Fill, .Fixed(64.0), v.style(words_style(13.0, false, true))) }
+            big(mut v, "go", "OK", true, .Go)
+            big(mut v, "settings", "Settings", false, .Settings)
+            v.text_box("tray", "Blood Rain stays next to the clock. You may find the drop behind the small arrow there. Click it for the settings, or right-click it to quit.", .Fill, .Fixed(40.0), v.style(words_style(13.0, false, true)))
+        }
+    })
 }
 
 fn Welcome.draw_keys(s: Welcome, mut v: ui.View<WelcomeMsg>) {

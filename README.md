@@ -13,7 +13,7 @@ Say or type what you want, and keep talking. It sees your screen, and it clicks,
 
 ## What it is
 
-**An app, not a library.** You download it, start it and press Ctrl+Shift+Space. There is nothing to program. It does what Skydive does, but you choose the model.
+**An app, not a library.** You install it, choose who thinks for it, and press Ctrl+Shift+Space. There is nothing to program. It does what Skydive does, but you choose the model.
 
 The download has two programs, and they are easy to mix up:
 
@@ -34,7 +34,7 @@ In short: **Blood Rain is the one that works, and Saccade is a pair of fast eyes
 - **Any model.** It works with every service that has OpenAI-style tool calls, on the internet or on your PC.
 - **It can wait and repeat.** "When the light turns green, click start" becomes an order. Your computer then runs it on each new picture of the screen.
 - **You stay in charge.** Move the mouse and it stops within 6 ms. It asks each time before it sends, buys, deletes or publishes.
-- **Small.** Both programs together are 6 MB, need only Windows, and are written in [Blood](https://blood-lang.org).
+- **Small.** Both programs together are 8 MB, need only Windows, and are written in [Blood](https://blood-lang.org).
 
 It answers with text and drawings on the screen. It never speaks.
 
@@ -42,7 +42,7 @@ It answers with text and drawings on the screen. It never speaks.
 
 ## Install
 
-1. Download `blood-rain.zip` from the [latest release](https://github.com/leviathofnoesia/blood-rain/releases/latest), unpack it, and start `blood-rain.exe`.
+1. Download [`Blood-Rain-Setup.exe`](https://github.com/leviathofnoesia/blood-rain/releases/latest/download/Blood-Rain-Setup.exe) and start it. It is only for you, so it asks for no administrator.
 2. Choose who thinks for you:
    - **Use Claude Code.** Needs [Claude Code](https://claude.com/product/claude-code) on this PC. Your subscription pays, and no key is needed.
    - **Continue with ChatGPT.** The same with [Codex](https://openai.com/codex).
@@ -53,7 +53,13 @@ If you are not signed in yet, your browser opens for that. If your NVIDIA card c
 
 A session uses up your plan like any other work with Claude Code or Codex, and the rules of your plan count here too. Blood Rain only starts the program that you installed. It never reads your login.
 
-The programs are not signed, so Windows may ask before it runs the first time. If Windows says that `VCRUNTIME140.dll` is missing, install Microsoft's [Visual C++ runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe).
+The programs are not signed yet. If Windows says "Windows protected your PC", choose **More info** and then **Run anyway**. The SHA-256 of each file stands in the release.
+
+Blood Rain lives next to the clock: click the drop there for the settings, or right-click it to quit. If another app has Ctrl+Shift+Space, it takes the next free keys and tells you which.
+
+To update, press **Check for updates** in the settings, or start a newer setup file. Your settings stay. To remove it, use the list of apps in Windows, which can also delete your settings and the 4 GB model.
+
+If you do not want to install anything, `blood-rain.zip` has the same programs. Unpack it and start `blood-rain.exe`.
 
 ## What it needs
 
@@ -65,7 +71,7 @@ The models do the heavy work, on the internet. A normal PC is enough.
 | Processor | Intel or AMD with AVX2, from about 2013 |
 | Memory | about 155 MB while it waits, and about as much again for Claude Code |
 | Graphics card | any with Direct3D 11 |
-| Disk | 6 MB |
+| Disk | 8 MB |
 | Internet | always, except for models on your own PC |
 
 It works with two models:
@@ -75,7 +81,7 @@ It works with two models:
 
 ### On your own card, with Saccade
 
-This happens by itself if your card can do it. The first start downloads the model [d1-2B](https://huggingface.co/LiquidAI/d1-2B) of LiquidAI, about 4 GB. That model has a [licence of its own](https://huggingface.co/LiquidAI/d1-2B/blob/main/LICENSE). After that each start takes 10 to 20 seconds, until the model is in the graphics card. `BLOOD_RAIN_QUICK_URL=none` turns it off.
+This happens by itself if your card can do it. The first start downloads the model [d1-2B](https://huggingface.co/LiquidAI/d1-2B) of LiquidAI, about 4 GB. That model has a [licence of its own](https://huggingface.co/LiquidAI/d1-2B/blob/main/LICENSE). After that each start takes 10 to 20 seconds, until the model is in the graphics card. A switch in the settings turns it off.
 
 You need an NVIDIA RTX 30 card or newer with 3 GB of free graphics memory, up to 650 MB more memory, and 4 GB on the disk. We only tested an RTX 3070 with 8 GB.
 
@@ -95,7 +101,7 @@ setx BLOOD_RAIN_QUICK_KEY "your key"
 
 | Press | What happens |
 | --- | --- |
-| Ctrl+Shift+Space | Starts a session. With a speech server it listens at once, and a second press opens the box. Without one the box opens. Type and press Enter |
+| Ctrl+Shift+Space, or the keys you chose | Starts a session. With a speech server it listens at once, and a second press opens the box. Without one the box opens. Type and press Enter |
 | Ctrl+T in the box | Opens or mutes the microphone. Without a speech server it opens Windows voice typing, which sends your voice to Microsoft |
 | Move the mouse, or press a key | You take over at once. It goes on after a second of quiet |
 | Tab, or Esc, while it asks | Yes, or no |
@@ -146,7 +152,11 @@ A model can make mistakes, and a page can try to trick it. Do not leave it alone
 
 ## Settings
 
-You do not need any of these. What you choose in the window is saved in `%LOCALAPPDATA%\Blood Rain\settings.txt`, also a key, as plain text. The environment variables here win over that. Start Blood Rain again after you change one. Each start asks the thinker one small question, to check that it can use tools.
+Click the drop next to the clock. There you can change the thinker and its model, the keys, the fast clicks, the voice, and whether it starts with Windows.
+
+Your choices are in `%LOCALAPPDATA%\Blood Rain\settings.txt`. Keys in it are locked with your Windows login, so another person or PC cannot read them. "Check for updates" asks GitHub for the newest version, and only when you press it.
+
+You do not need the environment variables below. They win over the settings. Start Blood Rain again after you change one. Each start asks the thinker one small question, to check that it can use tools.
 
 | Setting | Meaning |
 | --- | --- |

@@ -1,0 +1,39 @@
+/// Asks GitHub for the newest version, only when the person presses the button for it. Nothing about them or this PC is sent.
+namespace blood_rain.win
+
+pub const NEWEST_PAGE: str = "https://github.com/leviathofnoesia/blood-rain/releases/latest"
+
+/// The number of the newest version, or what went wrong.
+pub fn newest_version() -> Result<str, str> needs { Http } {
+    let trouble: Result<str, str> = .Err("GitHub cannot be reached now. Try again later.")
+    let session = Http.open(wide("blood-rain"), 4, 0, 0, 0)
+    defer { let _ = Http.shut(session) }
+    let _ = Http.timeouts(session, 10000, 10000, 10000, 10000)
+    let connect = Http.connect(session, wide("api.github.com"), 443, 0)
+    defer { let _ = Http.shut(connect) }
+    let call = Http.request(connect, wide("GET"), wide("/repos/leviathofnoesia/blood-rain/releases/latest"), 0, 0, 0, 0x00800000)
+    defer { let _ = Http.shut(call) }
+    let none: [u8; 1] = [0]
+    if Http.send(call, wide(""), 0, none, 0, 0, 0) == 0 || Http.receive(call, 0) == 0 { return trouble }
+    let raw = std.bytes.Bytes.new()
+    loop {
+        let .Some(piece) = next_piece(call) else { return trouble }
+        if piece.is_empty() { break }
+        raw.push_bytes(piece)
+        if raw.len() > MOST_BYTES { return trouble }
+    }
+    let v = std.json.Value.parse(raw.to_str() ?? "") catch { std.json.Bad { .. } => return trouble }
+    let tag = text_of(v, "tag_name")
+    if tag.starts_with("v") { .Ok("${tag[1..tag.len()]}") } else { trouble }
+}
+
+/// True if version `a` came after `b`. Both look like 0.4.0.
+pub fn is_newer(a: str, b: str) -> bool {
+    let (x, y) = (a.split("."), b.split("."))
+    for i in 0..3u64 {
+        let one = if i < x.len() { std.num.parse_u64(x[i]) ?? 0 } else { 0 }
+        let other = if i < y.len() { std.num.parse_u64(y[i]) ?? 0 } else { 0 }
+        if one != other { return one > other }
+    }
+    false
+}

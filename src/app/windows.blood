@@ -1,0 +1,51 @@
+/// The jobs of this program besides a session: to install itself, to remove itself, and to change the settings.
+namespace blood_rain.app
+
+/// OpenAI's server that writes along while the person speaks.
+priv const VOICE_URL: str = "wss://api.openai.com/v1/realtime?intent=transcription"
+priv const VOICE_MODEL: str = "gpt-realtime-whisper"
+
+bundle Install = { blood_rain.win.Tray, std.sys.Env, std.sys.Fs, std.sys.Process, std.Unsafe, blood_rain.win.Win32, blood_rain.win.Com, blood_rain.win.Frames, blood_rain.win.Gpu, blood_rain.win.Ui, blood_rain.win.Shelf, blood_rain.win.Programs, ui.WindowHost }
+
+/// The setup program: the picture with its sound over the whole screen, and the window that comes out from behind it.
+fn install(parcel: blood_rain.win.Parcel) -> u8 needs { std.tasks.Tasks, Install } {
+    let leaving = std.sync.Atomic.new(0u64)
+    let wave = parcel.find(blood_rain.win.SOUND)
+    let open = false
+    scope {
+        let playing = fork { blood_rain.win.play_storm(wave, leaving) }
+        while leaving.load(.Acquire) == 0 { blood_rain.win.Win32.sleep(10) }
+        open = blood_rain.win.show_setup(parcel)
+        std.tasks.Task.join_ok(move playing)
+    }
+    if open { let _ = blood_rain.win.start_program("${blood_rain.win.install_folder()}\\blood-rain.exe", "") }
+    // The sound is still in our memory while it plays, so Windows ends both together.
+    blood_rain.win.Win32.exit(0)
+    0
+}
+
+/// Shows the settings, saves them, and lets the Blood Rain that runs start again with them.
+fn change_settings() needs { std.tasks.Tasks, blood_rain.win.Http, blood_rain.win.Safe, Install } {
+    let s = Settings.read()
+    let own = env("URL").is_empty()
+    let url = s.thinker("URL", own)
+    let thinker = if url == "claude" { "Claude Code" } else if url == "chatgpt" { "ChatGPT" } else if url.is_empty() { "none yet" } else { url.clone() }
+    let keys: u64 = 0
+    for i in 0..blood_rain.win.KEYS.len { if blood_rain.win.KEYS[i].0 == s.chosen("HOTKEY") { keys = i } }
+    let old = blood_rain.win.Options { thinker, model: s.thinker("MODEL", own), keys, quick: s.chosen("QUICK_URL") != "none", ears: !s.chosen("EARS_URL").is_empty(), ears_key: "", startup: blood_rain.win.starts_with_windows() }
+    match blood_rain.win.show_options(old.clone(), !s.chosen("EARS_KEY").is_empty()) {
+        .Nothing => return
+        .OtherThinker => s.use_thinker("", "", "")
+        .Save { options: o } => {
+            s.set("MODEL", o.model)
+            s.set("HOTKEY", blood_rain.win.KEYS[o.keys].0)
+            s.set("QUICK_URL", if o.quick { "" } else { "none" })
+            // Another server for speech, which somebody wrote into the file by hand, stays.
+            if o.ears != old.ears { s.set("EARS_URL", if o.ears { VOICE_URL } else { "" }); s.set("EARS_MODEL", if o.ears { VOICE_MODEL } else { "" }) }
+            if !o.ears_key.is_empty() { s.set("EARS_KEY", o.ears_key) }
+            if !blood_rain.win.start_with_windows(o.startup) { blood_rain.win.complain("Windows did not let us change what starts together with it.") }
+        }
+    }
+    if !s.save() { blood_rain.win.complain("The settings cannot be saved in %LOCALAPPDATA%\\Blood Rain."); return }
+    if !blood_rain.win.restart_running() { let _ = blood_rain.win.start_us("") }
+}

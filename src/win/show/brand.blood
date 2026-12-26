@@ -1,0 +1,165 @@
+/// The look that all our own windows share: black, cream and blood, with rain over a red sea at the top.
+namespace blood_rain.win
+
+priv const NIGHT: u32 = 0x0B0708
+priv const CREAM: u32 = 0xF4EEEB
+priv const ASH: u32 = 0xB3A5A3
+priv const BLOOD: u32 = 0xC8102E
+
+/// The size of our windows, and what the picture at the top takes of it. In points.
+const PAGE_W: f32 = 460.0
+priv const TOP_H: f32 = 132.0
+priv const SIDE: f32 = 28.0
+
+/// An ordinary window of ours in the middle of the screen the person is on, `high` points high.
+fn standing(high: f32) -> ui.app.WindowKind needs { Win32, Ui } {
+    let front = Win32.foreground()
+    let one = std.num.max(Ui.dpi(front), 96).to_f32() / 96.0
+    let work = work_area(front)
+    let tall = std.num.min(high, (work.bottom - work.top).to_f32() / one - 40.0)
+    let (x, y) = ((work.left + work.right).to_f32() / one / 2.0 - PAGE_W / 2.0, (work.top + work.bottom).to_f32() / one / 2.0 - tall / 2.0 - 16.0)
+    .Standard { initial_size: ui.app.Size.new(PAGE_W, tall), initial_origin: .Some(ui.app.Point.new(x, y)) }
+}
+
+/// Puts the drop on the title bar and brings the window of this thread forward, also from behind the storm. False if it is not there yet.
+fn dress() -> bool needs { Win32, Ui, Tray } {
+    let h = Ui.active()
+    if h == 0 { return false }
+    let icon = Tray.load(Win32.module(0), 1)
+    if icon != 0 { for size in [0u64, 1] { let _ = Ui.set(h, 0x80, size, icon) } }
+    let _ = Ui.front(h)
+    true
+}
+
+priv fn paint(rgb: u32) -> Option<ui.Color> { .Some(ui.Color.from_rgb(rgb, 1.0)) }
+
+/// How a text looks: `size` in points, and quiet for what is less important.
+priv fn words_style(size: f32, bold: bool, quiet: bool) -> ui.Style {
+    ui.Style { color: paint(if quiet { ASH } else { CREAM }), font: ui.Font.sized(size, if bold { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }) }
+}
+
+/// A big button over the whole width. The `first` one is what most people want.
+fn big<Msg>(mut v: ui.View<Msg>, key: str, label: str, first: bool, move m: Msg) {
+    let id = v.scope_id().child(key)
+    let look = if first {
+        ui.Style { bg: paint(BLOOD), hover_bg: paint(0xDB1F3D), pressed_bg: paint(0xA00B23), color: paint(0xFFFFFF) }
+    } else {
+        ui.Style { bg: paint(0x1C1214), hover_bg: paint(0x2A1A1D), pressed_bg: paint(0x120B0C), color: paint(CREAM), border_w: 1.0, border: paint(0x3D2529) }
+    }
+    v.button_box(key, label, .Fill, .Fixed { pt: 44.0 }, v.style(ui.Style { radius: 8.0, pad: ui.Insets.xy(16.0, 12.0), text_align: .Some(.Center), font: ui.Font.aligned(15.0, ui.FACE_MEDIUM, .Center), focus_for: id, ..look }), move m)
+}
+
+/// How much of something is done, from 0 to 1.
+fn bar<Msg>(mut v: ui.View<Msg>, part: f32) {
+    let long = PAGE_W - SIDE * 2.0
+    v.row("bar", ui.Box { w: .Fixed { pt: long }, h: .Fixed { pt: 6.0 }, style: v.style(ui.Style { blocks_input: false }) }, |mut v| {
+        let d = Drawing { all: Vec.new() }
+        d.band(0.0, 0.0, long, 6.0, ink(0x2A1A1D, 1.0), ink(0x2A1A1D, 1.0))
+        d.band(0.0, 0.0, long * std.num.clamp(part, 0.0, 1.0), 6.0, ink(0xF21F38, 1.0), ink(BLOOD, 1.0))
+        v.tris(d.all)
+    })
+}
+
+/// A whole window: the picture, the title, and `body` below it. `now` moves the rain.
+fn page<Msg>(mut v: ui.View<Msg>, now: u64, title: str, body: |mut ui.View<Msg>|) {
+    v.col("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: paint(NIGHT) }) }) { mut v =>
+        v.row("sky", ui.Box { w: .Fixed { pt: PAGE_W }, h: .Fixed { pt: TOP_H }, style: v.style(ui.Style { blocks_input: false }) }, |mut v| v.tris(scene(now)))
+        v.col("page", ui.Box { h: .Fill, gap: 12.0, style: v.style(ui.Style { pad: ui.Insets { left: SIDE, right: SIDE, top: 14.0, bottom: 24.0 } }) }) { mut v =>
+            v.text("title", title, v.style(words_style(24.0, true, false)))
+            body(mut v)
+        }
+    }
+}
+
+/// The edges of triangles are soft, so what is behind shines through where two of them meet. Solid things are therefore drawn a second time,
+/// cut in other places.
+priv fn Drawing.solid(mut d: Drawing, y: f32, h: f32, top: u32, low: u32) {
+    d.band(0.0, y, PAGE_W, h, ink(top, 1.0), ink(low, 1.0))
+    let (a, b, c, e) = (Dot { x: 0.0, y, ink: ink(top, 1.0) }, Dot { x: PAGE_W, y, ink: ink(top, 1.0) }, Dot { x: PAGE_W, y: y + h, ink: ink(low, 1.0) }, Dot { x: 0.0, y: y + h, ink: ink(low, 1.0) })
+    d.tri(a, b, e)
+    d.tri(b, c, e)
+}
+
+priv fn ink(rgb: u32, alpha: f32) -> simd<f16, 4> {
+    let c = ui.Color.from_rgb(rgb, 1.0)
+    std.simd.f16x4.from_array([(c.r * alpha).to_f16(), (c.g * alpha).to_f16(), (c.b * alpha).to_f16(), alpha.to_f16()])
+}
+
+priv struct Drawing { all: Vec<ui.engine.TriInst> }
+@derive(Copy) priv struct Dot { x: f32, y: f32, ink: simd<f16, 4> }
+
+priv fn Dot.place(p: Dot) -> simd<f32, 2> { std.simd.f32x2.from_array([p.x, p.y]) }
+
+priv fn Drawing.tri(mut d: Drawing, a: Dot, b: Dot, c: Dot) {
+    d.all.push(ui.engine.TriInst { a: a.place(), b: b.place(), c: c.place(), ink_a: a.ink, ink_b: b.ink, ink_c: c.ink, meta: std.simd.u32x4.from_array([ui.engine.NO_CLIP, 0, 0, 0]) })
+}
+
+/// A box whose colour goes from `top` to `low`.
+priv fn Drawing.band(mut d: Drawing, x: f32, y: f32, w: f32, h: f32, top: simd<f16, 4>, low: simd<f16, 4>) {
+    let (a, b, c, e) = (Dot { x, y, ink: top }, Dot { x: x + w, y, ink: top }, Dot { x: x + w, y: y + h, ink: low }, Dot { x, y: y + h, ink: low })
+    d.tri(a, b, c)
+    d.tri(a, c, e)
+}
+
+/// Falling numbers that look like chance, but are the same each time.
+priv fn chance(i: u64, salt: u64) -> f32 { ((i * 7919 + salt * 104729) * 48271 % 2147483647 % 1000).to_f32() / 1000.0 }
+
+/// The night, the red skyline with the sea, the rain and the drop.
+priv fn scene(now: u64) -> Vec<ui.engine.TriInst> {
+    let d = Drawing { all: Vec.new() }
+    let line = TOP_H * 0.66
+    d.solid(0.0, line * 0.45, 0x12060A, 0x2A0710)
+    d.solid(line * 0.45, line * 0.55, 0x2A0710, 0xA81229)
+    d.solid(line, TOP_H - line, 0x6E0C1C, NIGHT)
+    // Light on the water, nearer and longer towards the front.
+    for i in 0..26u64 {
+        let deep = chance(i, 3)
+        let sway = std.f32.sin((now % 100000).to_f32() * 0.0011 + i.to_f32()) * 5.0
+        let w = 14.0 + 70.0 * deep
+        d.band(chance(i, 4) * (PAGE_W + 60.0) - 60.0 + sway, line + 2.0 + deep * (TOP_H - line) * 0.8, w, 1.0 + deep, ink(0xF21F38, 0.34 * (1.0 - deep * 0.75)), ink(0xF21F38, 0.0))
+    }
+    let time = (now % 1000000).to_f32() / 1000.0
+    for i in 0..44u64 {
+        let near = chance(i, 1)
+        let long = 14.0 + 26.0 * near
+        let way = TOP_H + long
+        let fall = time * (95.0 + 130.0 * near) + chance(i, 2) * way
+        let y = fall - (fall / way).floor() * way - long
+        if y < TOP_H { d.band(chance(i, 5) * PAGE_W, y, 0.8 + 0.7 * near, std.num.min(long, TOP_H - y), ink(0xF21F38, 0.0), ink(0xFF6A72, 0.25 + 0.5 * near)) }
+    }
+    d.drop(PAGE_W * 0.5, line - 26.0, 25.0)
+    d.all
+}
+
+/// The edge of the drop at step `i` of 72, which can be between two, `more` points outside of it.
+priv fn rim(i: f32, x: f32, y: f32, r: f32, more: f32, alpha: f32) -> Dot {
+    let turn = i / 72.0 * 6.2831855
+    let (across, up) = (std.f32.sin(turn), std.f32.cos(turn))
+    let tip = std.num.max(up, 0.0)
+    let (px, py) = (x + across * (1.0 - 0.52 * tip * tip) * (r + more), y - up * (r + more) * (1.0 + 0.95 * tip * tip * tip))
+    // Darker where the light does not reach.
+    let dark = std.num.clamp((px - x + py - y) / r * 0.5 + 0.35, 0.0, 1.0)
+    let c = ink(0xE01A34, alpha * (1.0 - dark)) + ink(0x86091B, alpha * dark)
+    Dot { x: px, y: py, ink: c }
+}
+
+priv fn glint(i: u64, x: f32, y: f32, r: f32) -> Dot {
+    let turn = i.to_f32() / 20.0 * 6.2831855
+    let (across, down) = (std.f32.cos(turn) * r * 0.13, std.f32.sin(turn) * r * 0.26)
+    Dot { x: x + across - down * 0.35, y: y + down, ink: ink(0xFFFFFF, 0.0) }
+}
+
+/// Our mark: a round drop with a tip, soft at its edge, with one light on it. `r` is its radius.
+priv fn Drawing.drop(mut d: Drawing, x: f32, y: f32, r: f32) {
+    let middle = Dot { x: x - r * 0.3, y: y - r * 0.25, ink: ink(0xFF4055, 1.0) }
+    let (gx, gy) = (x - r * 0.42, y - r * 0.05)
+    for n in 0..144u64 {
+        let i = n.to_f32() * 0.5
+        let (a, b) = (rim(i, x, y, r, 0.0, 1.0), rim(i + 1.0, x, y, r, 0.0, 1.0))
+        let (c, e) = (rim(i, x, y, r, 0.9, 0.0), rim(i + 1.0, x, y, r, 0.9, 0.0))
+        d.tri(middle, a, b)
+        d.tri(a, b, e)
+        d.tri(a, e, c)
+    }
+    for i in 0..20u64 { d.tri(Dot { x: gx, y: gy, ink: ink(0xFFFFFF, 0.95) }, glint(i, gx, gy, r), glint(i + 1, gx, gy, r)) }
+}

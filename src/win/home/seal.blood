@@ -1,0 +1,49 @@
+/// Locks a key so that only this person on this PC can open it, with the login of Windows. The file with the settings then holds no plain key.
+namespace blood_rain.win
+
+@repr(C) @derive(Copy) priv struct Lump { bytes: u64, at: u64 }
+
+pub shareable extern service Safe {
+    fn lock(plain: Lump, about: u64, more: u64, reserved: u64, prompt: u64, flags: u32, mut out: Lump) -> i32 = "CryptProtectData";
+    fn open(locked: Lump, about: u64, more: u64, reserved: u64, prompt: u64, flags: u32, mut out: Lump) -> i32 = "CryptUnprotectData";
+    fn take(@ptr mut to: [u8], from: u64, bytes: u64) = "RtlMoveMemory";
+    fn give(to: u64, @ptr from: [u8], bytes: u64) = "RtlMoveMemory";
+    fn room(flags: u32, bytes: u64) -> u64 = "LocalAlloc";
+    fn free(at: u64) -> u64 = "LocalFree";
+}
+
+priv const LOCKED: str = "locked:"
+
+priv fn changed(bytes: [u8], lock: bool) -> Option<Vec<u8>> needs { Safe } {
+    let n = bytes.len
+    let at = Safe.room(0, n)
+    if at == 0 { return .None }
+    defer { let _ = Safe.free(at) }
+    Safe.give(at, bytes, n)
+    let out = Lump { bytes: 0, at: 0 }
+    let given = Lump { bytes: n, at }
+    if (if lock { Safe.lock(given, 0, 0, 0, 0, 1, mut out) } else { Safe.open(given, 0, 0, 0, 0, 1, mut out) }) == 0 { return .None }
+    defer { let _ = Safe.free(out.at) }
+    // The length is a 32-bit number, and what comes after it is not ours.
+    let size = out.bytes & 0xFFFFFFFF
+    let result: Vec<u8> = Vec.filled(size, 0)
+    Safe.take(mut result, out.at, size)
+    .Some(move result)
+}
+
+/// The text to write into the file, or `.None` if Windows cannot lock it.
+pub fn seal(key: str) -> Option<str> needs { Safe } {
+    if key.is_empty() { return .Some("") }
+    let locked = changed(std.bytes.of_str(key), true)?
+    let out = "$LOCKED"
+    std.enc.push_base64(mut out, locked, locked.len(), .Standard)
+    .Some(move out)
+}
+
+/// The key again. A plain one from an older version comes back as it is.
+pub fn unseal(text: str) -> str needs { Safe } {
+    if !text.starts_with(LOCKED) { return text.clone() }
+    let raw = std.enc.base64_decode_vec(text[LOCKED.len()..text.len()], .Standard) catch { std.Malformed { .. } => return "" }
+    let .Some(plain) = changed(raw, false) else { return "" }
+    "${std.text.from_utf8(plain) ?? ""}"
+}

@@ -1,0 +1,62 @@
+/// The files that the setup program carries behind its own code. After the code come the files, then a list with a line `bytes name` for
+/// each, then the length of that list in 8 bytes, and `MARK`.
+namespace blood_rain.win
+
+priv const MARK: str = "BLOODPAK"
+priv const TAIL: u64 = 16
+
+pub struct Packed { name: str, bytes: Vec<u8> }
+
+/// `app` is the program without the files, which is what gets installed.
+pub struct Parcel { app: Vec<u8>, files: Vec<Packed> }
+
+priv fn eight(b: [u8]) -> u64 { let n: u64 = 0; for i in 0..8u64 { n = n | b[i].to_u64() << i * 8 }; n }
+
+priv fn our_path() -> str needs { std.sys.Process } { std.sys.Process.self_path() catch { std.sys.IoError { .. } => "" } }
+
+/// `.None` if this program carries nothing, as it does once it is installed.
+pub fn Parcel.open() -> Option<Parcel> needs { std.sys.Fs, std.sys.Process } {
+    let path = our_path()
+    let size = bytes_of(path)
+    if size < TAIL || !carries(path, size) { return .None }
+    let all = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return .None }
+    let end = size - TAIL
+    let length = eight(all.slice(end, end + 8))
+    if length > end { return .None }
+    let list = "${std.text.from_utf8(all.slice(end - length, end)) ?? ""}"
+    let whole: u64 = 0
+    let about: Vec<(str, u64)> = Vec.new()
+    for line in list.split("\n") {
+        let cut = line.find(" ") ?? 0
+        if cut == 0 { continue }
+        let n = std.num.parse_u64(line[0..cut]) ?? 0
+        about.push(("${line[cut + 1..line.len()]}", n))
+        whole += n
+    }
+    if whole + length > end { return .None }
+    let at = end - length - whole
+    let app = std.slice.to_vec(all.slice(0, at))
+    let files: Vec<Packed> = Vec.new()
+    for (name, n) in about { files.push(Packed { name: name.clone(), bytes: std.slice.to_vec(all.slice(at, at + n)) }); at += n }
+    .Some(Parcel { app: move app, files: move files })
+}
+
+/// Looks only at the end of the file, because every start asks this.
+priv fn carries(path: str, size: u64) -> bool needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .Read) catch { std.sys.IoError { .. } => return false }
+    let mark = std.sys.Fs.read_exact_at(fd, size - 8, 8) catch { std.sys.IoError { .. } => Vec.new() }
+    std.sys.Fs.close_quiet(move fd)
+    (std.text.from_utf8(mark) ?? "") == MARK
+}
+
+pub fn Parcel.find(p: Parcel, name: str) -> Vec<u8> { for f in p.files { if f.name == name { return f.bytes.clone() } }; Vec.new() }
+
+/// The whole setup program.
+pub fn Parcel.join(p: Parcel) -> Vec<u8> {
+    let (out, list) = (p.app.clone(), "")
+    for f in p.files { out.append_copy(f.bytes); list.push("${f.bytes.len()} ${f.name}\n") }
+    out.append_copy(std.bytes.of_str(list))
+    for i in 0..8u64 { out.push((list.len() >> i * 8 & 255).to_u8()) }
+    out.append_copy(std.bytes.of_str(MARK))
+    out
+}

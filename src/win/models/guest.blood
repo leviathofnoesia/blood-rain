@@ -54,7 +54,7 @@ pub fn Guest.open(m: Model, maker: Maker) -> Guest needs { std.sys.Env, std.sys.
     let rules = "${blood_rain.RULES}$HOW${blood_rain.tools(m.helped)}"
     let child = run_theirs(if maker == .Claude { claude_command(m, rules) } else { codex_command() })?
     let g = Guest { child: move child, got: std.bytes.Bytes.new(), maker, model: m.clone(), rules, thread: "", turn: "", quiet: 0, lost: false }
-    if maker == .Claude { g.say(CLAUDE_FORGET); let _ = g.settle() } else { g.say(CODEX_HELLO) }
+    if maker == .Claude { g.say(CLAUDE_FORGET); let _ = g.settle() } else { g.say(codex_hello()) }
     move g
 }
 

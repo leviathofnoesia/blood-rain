@@ -29,6 +29,8 @@ pub struct Shell {
     /// The overlay's windows, or 0. Presses there are for us and are kept in `mail`.
     panel: u64
     edit: u64
+    /// The window of the drop next to the clock.
+    tray: u64
     mail: Vec<Msg>
     /// When the person last pressed a key or button outside the overlay.
     pressed_at: u64
@@ -45,7 +47,7 @@ pub fn Shell.new() -> Option<Shell> needs { Win32 } {
     .Some(Shell {
         session: blood_rain.Session.new(), hooks, hand: Hand.new(), act: 0, window: 0, steps: Vec.new(), next: 0, ready_at: 0, focus_since: 0,
         holding: false, home: blood_rain.Spot { x: 0, y: 0 }, moved: 0, moved_at: 0, esc_down: false, esc_at: 0, ours: 0, blind: false,
-        panel: 0, edit: 0, mail: Vec.new(), pressed_at: 0,
+        panel: 0, edit: 0, tray: 0, mail: Vec.new(), pressed_at: 0,
     })
 }
 
@@ -134,6 +136,7 @@ priv fn Shell.listen(mut s: Shell, mut out: Vec<blood_rain.Effect>) needs { Win3
 priv fn Shell.for_overlay(s: Shell, m: Msg) -> bool needs { Win32 } {
     if s.panel == 0 { return false }
     if m.hwnd == 0 { return m.message == 0x312 }
+    if m.hwnd == s.tray { return m.message >= 0x8000 }
     if m.hwnd == s.panel { return m.message == 0x202 }
     m.hwnd == s.edit && m.message == 0x100 && (m.wparam == 13 || m.wparam == 27 || ((m.wparam == 84 || m.wparam == 81) && Win32.key_state(17) < 0))
 }

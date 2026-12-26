@@ -2,7 +2,7 @@
 /// It can only take a question in a conversation, so each one gets its own. That takes 0.02 s.
 namespace blood_rain.win
 
-const CODEX_HELLO: str = "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"blood_rain\",\"title\":\"Blood Rain\",\"version\":\"0.3.0\"},\"capabilities\":{\"experimentalApi\":true}}}\n{\"method\":\"initialized\",\"params\":{}}\n"
+fn codex_hello() -> str { "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"blood_rain\",\"title\":\"Blood Rain\",\"version\":\"${blood_rain.VERSION}\"},\"capabilities\":{\"experimentalApi\":true}}}\n{\"method\":\"initialized\",\"params\":{}}\n" }
 const CODEX_ACCOUNT: str = "{\"id\":2,\"method\":\"account/read\",\"params\":{}}\n"
 const CODEX_SIGN_IN: str = "{\"id\":3,\"method\":\"account/login/start\",\"params\":{\"type\":\"chatgpt\"}}\n"
 

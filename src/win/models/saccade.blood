@@ -9,6 +9,7 @@ priv const MODEL_BYTES: u64 = 3_836_417_920
 
 pub shareable extern service Programs {
     fn start(@ptr file: [u16], @ptr mut line: [u16], process: u64, thread: u64, inherit: i32, flags: u32, env: u64, folder: u64, @ptr looks: [u64], @ptr mut out: [u64]) -> i32 = "CreateProcessW";
+    fn start_line(file: u64, @ptr mut line: [u16], process: u64, thread: u64, inherit: i32, flags: u32, env: u64, folder: u64, @ptr looks: [u64], @ptr mut out: [u64]) -> i32 = "CreateProcessW";
     fn wait(h: u64, ms: u32) -> u32 = "WaitForSingleObject";
     fn result(h: u64, mut code: u32) -> i32 = "GetExitCodeProcess";
     fn job(security: u64, name: u64) -> u64 = "CreateJobObjectW";
@@ -24,27 +25,45 @@ pub struct Doing { what: str, part: f64 }
 
 /// `name` lies next to us. `words` are its arguments.
 priv fn beside(name: str) -> str needs { std.sys.Process } {
-    let us = std.sys.Process.self_path() catch { std.sys.IoError { .. } => "" }
+    let us = our_path()
     let end = us.len()
     while end > 0 && std.bytes.of_str(us)[end - 1] != 92 && std.bytes.of_str(us)[end - 1] != 47 { end -= 1 }
     "${us[0..end]}$name"
 }
 
-/// Starts this program once more, with a terminal of its own as after a double click.
-pub fn start_us() -> bool needs { std.sys.Process, Programs, Win32 } { begin_beside("blood-rain.exe", "", 0x10) is .Some(_) }
+/// Starts this program once more, on its own. `words` are its arguments.
+pub fn start_us(words: str) -> bool needs { std.sys.Process, Programs, Win32 } { start_program(our_path(), words) }
 
-priv fn begin_beside(name: str, words: str, flags: u32) -> Option<Running> needs { std.sys.Process, Programs, Win32 } {
-    let line = std.sys.utf8_to_utf16_nul("$name $words")
+/// Starts the program at `path` and lets go of it.
+pub fn start_program(path: str, words: str) -> bool needs { Programs, Win32 } {
+    let .Some(r) = begin_program(path, words, 0x10) else { return false }
+    let _ = Win32.close(r.process)
+    true
+}
+
+priv fn begin_program(path: str, words: str, flags: u32) -> Option<Running> needs { Programs, Win32 } {
+    let line = std.sys.utf8_to_utf16_nul("\"$path\" $words")
     let looks: [u64; 13] = [0; 13]
     looks[0] = 104
     let out: [u64; 3] = [0; 3]
-    if Programs.start(std.sys.utf8_to_utf16_nul(beside(name)), mut line, 0, 0, 0, flags, 0, 0, looks, mut out) == 0 { return .None }
+    if Programs.start(std.sys.utf8_to_utf16_nul(path), mut line, 0, 0, 0, flags, 0, 0, looks, mut out) == 0 { return .None }
     let _ = Win32.close(out[1])
     .Some(Running { process: out[0], job: 0 })
 }
 
+/// Runs a program of Windows without a window, and lets go of it.
+fn hide_and_run(line: str) -> bool needs { Programs, Win32 } {
+    let looks: [u64; 13] = [0; 13]
+    looks[0] = 104
+    let out: [u64; 3] = [0; 3]
+    let text = std.sys.utf8_to_utf16_nul(line)
+    if Programs.start_line(0, mut text, 0, 0, 0, 0x08000000, 0, 0, looks, mut out) == 0 { return false }
+    for h in [out[0], out[1]] { let _ = Win32.close(h) }
+    true
+}
+
 priv fn run_saccade(words: str) -> Option<Running> needs { std.sys.Process, Programs, Win32 } {
-    let r = begin_beside("saccade.exe", words, 0x08000000)?
+    let r = begin_program(beside("saccade.exe"), words, 0x08000000)?
     r.job = Programs.job(0, 0)
     let about: [u64; 18] = [0; 18]
     about[2] = 0x2000

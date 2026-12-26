@@ -1,0 +1,149 @@
+/// Plays the picture in `storm_shader.blood` over the whole screen, once, with its sound. It needs only what Windows has.
+/// If anything is missing, such as a graphics card, there is simply no picture.
+namespace blood_rain.win
+
+@repr(C) @derive(Copy) priv struct ChainInfo { w: u32, h: u32, format: u32, stereo: i32, samples: u32, quality: u32, usage: u32, buffers: u32, scaling: u32, swap: u32, alpha: u32, flags: u32 }
+@repr(C) @derive(Copy) priv struct Port { x: f32, y: f32, w: f32, h: f32, near: f32, far: f32 }
+@repr(C) @derive(Copy) priv struct BufferInfo { bytes: u32, usage: u32, bind: u32, cpu: u32, misc: u32, stride: u32 }
+
+pub shareable extern service Gpu {
+    fn compile(@ptr text: [u8], bytes: u64, name: u64, macros: u64, include: u64, @ptr entry: [u8], @ptr kind: [u8], flags: u32, more: u32, mut code: u64, mut errors: u64) -> i32 = "D3DCompile";
+    fn composer(device: u64, kind: Guid, mut out: u64) -> i32 = "DCompositionCreateDevice";
+    fn sound(@ptr wave: [u8], module: u64, how: u32) -> i32 = "PlaySoundW";
+    fn hush(wave: u64, module: u64, how: u32) -> i32 = "PlaySoundW";
+    fn setting(what: u32, a: u32, mut out: i32, b: u32) -> i32 = "SystemParametersInfoW";
+    @indirect fn chain(fp: u64, this: u64, device: u64, info: ChainInfo, output: u64, mut out: u64) -> i32;
+    @indirect fn nth(fp: u64, this: u64, i: u32, kind: Guid, mut out: u64) -> i32;
+    @indirect fn pair(fp: u64, this: u64, a: u64, b: u64, mut out: u64) -> i32;
+    @indirect fn get(fp: u64, this: u64) -> u64;
+    @indirect fn make(fp: u64, this: u64, mut out: u64) -> i32;
+    @indirect fn give(fp: u64, this: u64, a: u64) -> i32;
+    @indirect fn shader(fp: u64, this: u64, code: u64, bytes: u64, link: u64, mut out: u64) -> i32;
+    @indirect fn buffer(fp: u64, this: u64, info: BufferInfo, start: u64, mut out: u64) -> i32;
+    @indirect fn use(fp: u64, this: u64, a: u64, b: u64, c: u32);
+    @indirect fn slots(fp: u64, this: u64, first: u32, n: u32, @ptr all: [u64]);
+    @indirect fn targets(fp: u64, this: u64, n: u32, @ptr all: [u64], depth: u64);
+    @indirect fn ports(fp: u64, this: u64, n: u32, all: Port);
+    @indirect fn put(fp: u64, this: u64, to: u64, sub: u32, box: u64, @ptr from: [f32], row: u32, depth: u32);
+    @indirect fn draw(fp: u64, this: u64, n: u32, first: u32);
+    @indirect fn target(fp: u64, this: u64, window: u64, on_top: i32, mut out: u64) -> i32;
+    @indirect fn stretch(fp: u64, this: u64, @ptr how: [f32]) -> i32;
+    @indirect fn present(fp: u64, this: u64, wait: u32, flags: u32) -> i32;
+}
+
+/// The device with our program on it. Everything here is given back when the start program ends.
+/// `slow` if there is no graphics card.
+struct Storm { device: u64, context: u64, vertex: u64, pixel: u64, now: u64, slow: bool }
+
+/// How long the picture is there, and how long it takes to go.
+priv const PLAY_MS: u64 = 7600
+priv const LEAVE_MS: u64 = 900
+
+fn Storm.new() -> Option<Storm> needs { std.Unsafe, Com, Frames, Gpu } {
+    let (device, context) = (0u64, 0u64)
+    let slow = Frames.device(0, 1, 0, 0x20, 0, 0, 7, mut device, 0, mut context) != 0
+    if slow && Frames.device(0, 5, 0, 0x20, 0, 0, 7, mut device, 0, mut context) != 0 { return .None }
+    let s = Storm { device, context, vertex: 0, pixel: 0, now: 0, slow }
+    let vertex = compiled("vs\0", "vs_5_0\0")?
+    let pixel = compiled("ps\0", "ps_5_0\0")?
+    let _ = Gpu.shader(method(device, 12), device, Gpu.get(method(vertex, 3), vertex), Gpu.get(method(vertex, 4), vertex), 0, mut s.vertex)
+    let _ = Gpu.shader(method(device, 15), device, Gpu.get(method(pixel, 3), pixel), Gpu.get(method(pixel, 4), pixel), 0, mut s.pixel)
+    let _ = Gpu.buffer(method(device, 3), device, BufferInfo { bytes: 16, usage: 0, bind: 4, cpu: 0, misc: 0, stride: 0 }, 0, mut s.now)
+    if s.vertex == 0 || s.pixel == 0 || s.now == 0 { .None } else { .Some(s) }
+}
+
+priv fn compiled(entry: str, kind: str) -> Option<u64> needs { Gpu } {
+    let (code, errors) = (0u64, 0u64)
+    let text = std.bytes.of_str(STORM)
+    if Gpu.compile(text, text.len(), 0, 0, 0, std.bytes.of_str(entry), std.bytes.of_str(kind), 0x8000, 0, mut code, mut errors) == 0 { .Some(code) } else { .None }
+}
+
+/// Draws the moment `t` (in seconds) into `target`.
+fn Storm.draw(s: Storm, target: u64, w: u32, h: u32, t: f32, leave: f32) needs { std.Unsafe, Gpu } {
+    let c = s.context
+    Gpu.put(method(c, 48), c, s.now, 0, 0, [w.to_f32(), h.to_f32(), t, leave], 0, 0)
+    Gpu.slots(method(c, 16), c, 0, 1, [s.now])
+    Gpu.targets(method(c, 33), c, 1, [target], 0)
+    Gpu.ports(method(c, 44), c, 1, Port { x: 0.0, y: 0.0, w: w.to_f32(), h: h.to_f32(), near: 0.0, far: 1.0 })
+    let _ = Gpu.give(method(c, 24), c, 4)
+    Gpu.use(method(c, 11), c, s.vertex, 0, 0)
+    Gpu.use(method(c, 9), c, s.pixel, 0, 0)
+    Gpu.draw(method(c, 13), c, 3, 0)
+}
+
+/// The window that lies over the screen while the picture plays. What is not painted shows the desktop.
+priv struct Stage { window: u64, chain: u64, target: u64, w: u32, h: u32, wide: u32, high: u32 }
+
+/// More lines than this cannot be seen in rain, and a processor alone can only draw a few.
+priv const MOST_LINES: f32 = 1440.0
+priv const FEW_LINES: f32 = 270.0
+
+priv fn Storm.stage(s: Storm) -> Option<Stage> needs { std.Unsafe, Win32, Ui, Com, Frames, Gpu } {
+    let at = Point { x: 0, y: 0 }
+    let _ = Win32.cursor(mut at)
+    let none = Rect { left: 0, top: 0, right: 0, bottom: 0 }
+    let m = Monitor { size: 40, all: none, work: none, flags: 0 }
+    let _ = Ui.monitor_info(Ui.monitor_at(pack(blood_rain.Spot { x: at.x, y: at.y }), 1), mut m)
+    let (w, h) = (m.all.right - m.all.left, m.all.bottom - m.all.top)
+    let smaller = std.num.min((if s.slow { FEW_LINES } else { MOST_LINES }) / h.to_f32(), 1.0f32)
+    let (wide, high) = ((w.to_f32() * smaller).to_u32(), (h.to_f32() * smaller).to_u32())
+    let factory: u64 = 0
+    if Frames.factory(Guid { a: 0x50C83A1C, b: 0xE072, c: 0x4C48, d: 0xD0A636FA3036B087 }, mut factory) != 0 { return .None }
+    let chain: u64 = 0
+    let info = ChainInfo { w: wide, h: high, format: 87, stereo: 0, samples: 1, quality: 0, usage: 0x20, buffers: 2, scaling: 0, swap: 3, alpha: 1, flags: 0 }
+    if Gpu.chain(method(factory, 24), factory, s.device, info, 0, mut chain) != 0 { return .None }
+    let (picture, target) = (0u64, 0u64)
+    let _ = Gpu.nth(method(chain, 9), chain, 0, Guid { a: 0x6F15AAF2, b: 0xD208, c: 0x4E89, d: 0x9C4FD3359548B49A }, mut picture)
+    if Gpu.pair(method(s.device, 9), s.device, picture, 0, mut target) != 0 { return .None }
+    let window = Ui.create(0x00200088, std.sys.utf8_to_utf16_nul("STATIC"), std.sys.utf8_to_utf16_nul("Blood Rain"), 0x80000100, m.all.left, m.all.top, w, h, 0, 0, 0, 0)
+    let (composer, onto, visual) = (0u64, 0u64, 0u64)
+    if Gpu.composer(0, Guid { a: 0xC37EA93A, b: 0xE7AA, c: 0x450D, d: 0xF30704CB46976FB1 }, mut composer) != 0 { let _ = Ui.destroy(window); return .None }
+    let _ = Gpu.target(method(composer, 6), composer, window, 1, mut onto)
+    let _ = Gpu.make(method(composer, 7), composer, mut visual)
+    let _ = Gpu.give(method(visual, 15), visual, chain)
+    let _ = Gpu.stretch(method(visual, 8), visual, [w.to_f32() / wide.to_f32(), 0.0, 0.0, h.to_f32() / high.to_f32(), 0.0, 0.0])
+    let _ = Gpu.give(method(onto, 3), onto, visual)
+    let _ = Com.plain(method(composer, 3), composer)
+    .Some(Stage { window, chain, target, w: w.to_u32(), h: h.to_u32(), wide, high })
+}
+
+/// True if the person has turned off animations in Windows.
+priv fn wants_calm() -> bool needs { Gpu } {
+    let on: i32 = 1
+    let _ = Gpu.setting(0x1042, 0, mut on, 0)
+    on == 0
+}
+
+/// Plays the picture with the sound `wave`, on a thread of its own. `leaving` becomes 1 when it starts to go away, so that what comes next can
+/// already be there. A click or a key ends it early. `wave` must stay where it is until the program ends.
+pub fn play_storm(wave: [u8], leaving: std.sync.Atomic<u64>) needs { std.Unsafe, Win32, Ui, Com, Frames, Gpu } {
+    defer leaving.store(1, .Release)
+    if wants_calm() { return }
+    let .Some(s) = Storm.new() else { return }
+    let .Some(stage) = s.stage() else { return }
+    s.draw(stage.target, stage.wide, stage.high, 0.0, 0.0)
+    let _ = Gpu.present(method(stage.chain, 8), stage.chain, 0, 0)
+    let _ = Ui.show(stage.window, 5)
+    let _ = Ui.front(stage.window)
+    if !wave.is_empty() { let _ = Gpu.sound(wave, 0, 7) }
+    let start = Win32.ticks()
+    let end = start + PLAY_MS
+    let m = Msg { hwnd: 0, message: 0, pad: 0, wparam: 0, lparam: 0, time: 0, x: 0, y: 0, pad2: 0 }
+    loop {
+        while Win32.peek(mut m, 0, 0, 0, 1) != 0 {
+            let skipped = m.message == 0x201 || m.message == 0x204 || m.message == 0x100
+            if skipped && Win32.ticks() < end { end = Win32.ticks(); let _ = Gpu.hush(0, 0, 0) }
+            let _ = Win32.dispatch(m)
+        }
+        let now = Win32.ticks()
+        if now >= end { leaving.store(1, .Release) }
+        if now >= end + LEAVE_MS { break }
+        let leave = if now > end { (now - end).to_f32() / LEAVE_MS.to_f32() } else { 0.0 }
+        s.draw(stage.target, stage.wide, stage.high, (now - start).to_f32() / 1000.0, leave)
+        // Waits for the screen, so it draws as often as the screen shows. It does not wait while nobody can see it.
+        let shown = Gpu.present(method(stage.chain, 8), stage.chain, 1, 0)
+        if shown < 0 { break }
+        if shown > 0 { Win32.sleep(15) }
+    }
+    let _ = Ui.destroy(stage.window)
+}
