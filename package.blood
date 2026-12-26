@@ -1,6 +1,6 @@
 Package {
     name: "blood_rain"
-    version: "0.4.0"
+    version: "0.5.0"
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
@@ -24,10 +24,10 @@ Package {
             "GetConsoleProcessList", "FreeConsole", "MessageBoxW",
             "WinHttpOpen", "WinHttpConnect", "WinHttpOpenRequest", "WinHttpSetTimeouts", "WinHttpSetOption", "WinHttpSendRequest",
             "WinHttpReceiveResponse", "WinHttpQueryHeaders", "WinHttpReadData", "WinHttpCloseHandle", "WinHttpWebSocketCompleteUpgrade", "WinHttpWebSocketSend", "WinHttpWebSocketReceive", "GetLastError",
-            "WSAStartup", "socket", "setsockopt", "connect", "send", "recv", "closesocket", "WSAGetLastError", "WSAIoctl",
+            "WSAStartup", "socket", "bind", "listen", "accept", "ioctlsocket", "shutdown", "setsockopt", "connect", "send", "recv", "closesocket", "WSAGetLastError", "WSAIoctl",
             "CreateProcessW", "WaitForSingleObject", "GetExitCodeProcess", "ShellExecuteW", "CreateJobObjectW", "SetInformationJobObject", "AssignProcessToJobObject",
             "D3DCompile", "DCompositionCreateDevice", "PlaySoundW", "SystemParametersInfoW",
-            "RegSetKeyValueW", "RegGetValueW", "RegDeleteKeyValueW", "RegDeleteTreeW", "SHGetFolderPathW", "FindWindowW", "CreateMutexW", "PostMessageW", "AllowSetForegroundWindow",
+            "RegSetKeyValueW", "RegGetValueW", "RegDeleteKeyValueW", "RegDeleteTreeW", "SHGetFolderPathW", "FindWindowW", "CreateMutexW", "ReleaseMutex", "PostMessageW", "AllowSetForegroundWindow",
             "Shell_NotifyIconW", "LoadIconW", "CreatePopupMenu", "AppendMenuW", "TrackPopupMenu", "DestroyMenu",
             "CryptProtectData", "CryptUnprotectData", "LocalAlloc", "LocalFree", "AttachConsole",
             "BeginUpdateResourceW", "UpdateResourceW", "EndUpdateResourceW",

@@ -14,7 +14,7 @@ pub fn Overlay.draw(mut o: Overlay) needs { std.sys.Fs, Win32, Gdi, Paint, Ui } 
     if now == o.seen { return }
     o.seen = move now
     o.spots.clear()
-    if !o.live { let _ = Ui.show(o.panel, 0); return }
+    if !o.live { o.look = .None; let _ = Ui.show(o.panel, 0); return }
 
     let dpi = std.num.max(Ui.dpi(o.panel), 96).to_i32()
     let (pad, gap) = (PAD * dpi / 96, GAP * dpi / 96)
@@ -29,13 +29,12 @@ pub fn Overlay.draw(mut o: Overlay) needs { std.sys.Fs, Win32, Gdi, Paint, Ui } 
     let inner = if o.typing { most } else { std.num.max(top_row, tw) }
     let field = 34 * dpi / 96
     let row = std.num.max(sh, bh + gap)
-    let h = pad * 2 + row + (if o.text.is_empty() { 0 } else { gap + th }) + (if o.typing { gap * 2 + field * 2 } else { 0 })
+    let limit = o.text.contains(USAGE_OVER)
+    let h = pad * 2 + row + (if o.text.is_empty() { 0 } else { gap + th }) + (if limit { gap + field } else { 0 }) + (if o.typing { gap * 2 + field * 2 } else { 0 })
     let w = inner + pad * 2
     let c = Canvas.new(w, h)
     c.fill(Rect { left: 0, top: 0, right: w, bottom: h }, 14 * dpi / 96, DARK)
     c.outline(Rect { left: 1, top: 1, right: w - 1, bottom: h - 1 }, 14 * dpi / 96, LINE, 1.0)
-    // Red while the microphone is open, so that nobody has to guess.
-    c.fill(Rect { left: pad, top: pad + (row - drop) / 2, right: pad + drop, bottom: pad + (row + drop) / 2 }, drop / 2, if o.ears { RED } else { SOFT })
     o.letters.write(mut c.sheet, o.status, strong, pad + drop + gap, pad + (row - sh) / 2, sw, WHITE)
     let stop = Rect { left: w - pad - button, top: pad, right: w - pad, bottom: pad + row }
     c.fill(stop, 8 * dpi / 96, KEY)
@@ -45,6 +44,14 @@ pub fn Overlay.draw(mut o: Overlay) needs { std.sys.Fs, Win32, Gdi, Paint, Ui } 
     if !o.text.is_empty() {
         o.letters.write(mut c.sheet, o.text, body, pad, y + gap, inner, WHITE)
         y += gap + th
+    }
+    if limit {
+        let (nw, nh) = o.letters.measure("Manage usage", strong, most)
+        let r = Rect { left: pad, top: y + gap, right: pad + nw + gap * 2, bottom: y + gap + field }
+        c.fill(r, 8 * dpi / 96, RED)
+        o.letters.write(mut c.sheet, "Manage usage", strong, r.left + gap, r.top + (field - nh) / 2, nw, WHITE)
+        o.spots.push(Spot2 { button: .Usage, r })
+        y = r.bottom
     }
     let at = Point { x: work.left + (work.right - work.left - w) / 2, y: work.top + 10 * dpi / 96 }
     let edit_at = Rect { left: 0, top: 0, right: 0, bottom: 0 }
@@ -67,8 +74,9 @@ pub fn Overlay.draw(mut o: Overlay) needs { std.sys.Fs, Win32, Gdi, Paint, Ui } 
             x = r.right + gap * 2 / 3
         }
     }
-    c.show(o.panel, at.x, at.y)
-    o.corner = at
+    let born = if o.look is .Some(l) { l.born } else { Win32.ticks() }
+    o.look = .Some(Look { sheet: move c, at, edit: edit_at, drop: Point { x: pad + drop / 2, y: pad + row / 2 }, r: 6.0 * dpi.to_f32() / 96.0, born })
+    o.put()
     let _ = Ui.style(o.panel, -20, (LAYERED - 0x20).to_u64())
     let _ = Ui.place(o.panel, -1, 0, 0, 0, 0, 0x53)
     if o.typing {
@@ -80,6 +88,47 @@ pub fn Overlay.draw(mut o: Overlay) needs { std.sys.Fs, Win32, Gdi, Paint, Ui } 
         let _ = Ui.place(o.edit, -1, edit_at.left, edit_at.top, edit_at.right - edit_at.left, edit_at.bottom - edit_at.top, 0x40)
         let _ = Ui.front(o.edit)
     }
+}
+
+/// The panel as it was drawn last, but without its drop, which moves. `drop` is where that is, `r` how big, and `edit` the box to type in.
+/// It came up at `born`.
+struct Look { sheet: Canvas, at: Point, edit: Rect, drop: Point, r: f32, born: u64 }
+
+priv const COME_MS: u64 = 220
+/// Each step is a new frame for the eyes too, and they need 40 ms without one to be sure that they have seen everything.
+priv const STEP_MS: u64 = 66
+
+/// Moves the panel one step: it slides in, and its drop beats while `beating`. Gives how long the caller may wait, at most `most` ms.
+pub fn Overlay.move_on(mut o: Overlay, beating: bool, most: u64) -> u64 needs { Win32, Gdi, Paint, Ui } {
+    let .Some(l) = o.look else { return most }
+    let age = Win32.ticks() - l.born
+    if o.calm { return most }
+    if age < COME_MS + 20 { o.put(); return 8 }
+    let step = if beating { age / STEP_MS } else { 0 }
+    if step != o.step { o.step = step; o.put() }
+    if beating { std.num.min(most, STEP_MS / 2) } else { most }
+}
+
+/// Shows the panel as it should look now.
+priv fn Overlay.put(mut o: Overlay) needs { Win32, Gdi, Paint, Ui } {
+    let .Some(l) = o.look else { return }
+    let up = if o.calm { 0 } else { ((1.0 - eased(Win32.ticks() - l.born, 0, COME_MS)) * l.r * 4.0).to_i32() }
+    let c = Canvas { sheet: l.sheet.sheet.clone() }
+    let r = l.r * (1.0 + 0.32 * std.f32.sin((o.step % 1000).to_f32() * 0.42).abs())
+    let rim: Vec<blood_rain.Dot> = Vec.new()
+    for i in 0..28u64 {
+        let turn = i.to_f32() / 28.0 * 6.2831855
+        let tip = std.num.max(std.f32.cos(turn), 0.0)
+        rim.push(blood_rain.Dot { x: l.drop.x.to_f32() + std.f32.sin(turn) * (1.0 - 0.52 * tip * tip) * r, y: l.drop.y.to_f32() + r * 0.3 - std.f32.cos(turn) * r * (1.0 + 0.95 * tip * tip * tip) })
+    }
+    // Red while the microphone is open, so that nobody has to guess.
+    let colour = if o.ears { RED } else { SOFT }
+    c.sheet.fill_shape(rim, colour)
+    rim.push(rim[0])
+    c.sheet.line(rim, 1.0, colour)
+    c.show(o.panel, l.at.x, l.at.y - up)
+    o.corner = Point { x: l.at.x, y: l.at.y - up }
+    if o.typing { let _ = Ui.place(o.edit, 0, l.edit.left, l.edit.top - up, l.edit.right - l.edit.left, l.edit.bottom - l.edit.top, 0x14) }
 }
 
 /// The screen a window is on, without the taskbar.

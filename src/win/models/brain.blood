@@ -13,7 +13,7 @@ pub struct Heard { event: blood_rain.Event, trouble: str }
 
 /// Takes jobs until `jobs` closes. Run a few: after a correction the old call may still be waiting
 /// for the network, and the new one must not wait behind it. `wanted` is the only request that still matters.
-pub fn think(m: Model, fast: Model, jobs: std.sync.Channel<Call>, heard: std.sync.Channel<Heard>, wanted: std.sync.Atomic<u64>, home: u32) needs { std.tasks.Tasks, std.Unsafe, Win32, Sockets, Http } {
+pub fn think(m: Model, fast: Model, jobs: std.sync.Channel<Call>, heard: std.sync.Channel<Heard>, wanted: std.sync.Atomic<u64>, home: u32) needs { std.tasks.Tasks, std.Unsafe, Sockets, Vault } {
     let .Some(wire) = Wire.open(m) else { return }
     let quick = Fast.open(fast, PICK_MS)
     quick.warm()
@@ -47,7 +47,7 @@ pub fn think(m: Model, fast: Model, jobs: std.sync.Channel<Call>, heard: std.syn
             }
         } else { begun = begin(m, wire, job, heard, wanted, home) }
         let end = match move begun {
-            .Ok(x) => answer(x.0, x.1, job, heard, wanted, home)
+            .Ok(x) => answer(m.is_plan(), x.0, x.1, job, heard, wanted, home)
             .Err(e) => move e
         }
         let _ = heard.send(move end)
@@ -81,15 +81,21 @@ priv const MAX_TRIES: u64 = 6
 priv const BUSY_MS: u32 = 2000
 
 /// Sends the question and waits for the first byte of the answer.
-priv fn begin(m: Model, wire: Wire, job: Job, heard: std.sync.Channel<Heard>, wanted: std.sync.Atomic<u64>, home: u32) -> Result<(u64, u32), Heard> needs { std.tasks.Tasks, std.Unsafe, Win32, Http } {
+priv fn begin(m: Model, wire: Wire, job: Job, heard: std.sync.Channel<Heard>, wanted: std.sync.Atomic<u64>, home: u32) -> Result<(u64, u32), Heard> needs { std.tasks.Tasks, std.Unsafe, Vault } {
     let request = job.request
     let body = body_of(m, job)
     let (call, status) = (0u64, 0u32)
     let tries: u64 = 0
     loop {
-        match wire.post(m, std.bytes.of_str(body)) {
-            .Ok(x) => { call = x.0; status = x.1 }
-            .Err(code) => return .Err(broke(request, "The model server cannot be reached (Windows error $code)."))
+        if m.is_plan() {
+            match wire.ask_plan(m, body) { .Ok(x) => { call = x.0; status = x.1 }, .Err(why) => return .Err(broke(request, why)) }
+            // A plan that is used up stays so for hours.
+            if status == 429 { break }
+        } else {
+            match wire.post(m, std.bytes.of_str(body)) {
+                .Ok(x) => { call = x.0; status = x.1 }
+                .Err(code) => return .Err(broke(request, "The model server cannot be reached (Windows error $code)."))
+            }
         }
         tries += 1
         if (status != 429 && status != 503) || tries == MAX_TRIES { break }
@@ -101,8 +107,8 @@ priv fn begin(m: Model, wire: Wire, job: Job, heard: std.sync.Channel<Heard>, wa
     .Ok((call, status))
 }
 
-/// Reads the answer and hands over each line as soon as it is complete.
-priv fn answer(call: u64, status: u32, job: Job, heard: std.sync.Channel<Heard>, wanted: std.sync.Atomic<u64>, home: u32) -> Heard needs { Win32, Http } {
+/// Reads the answer and hands over each line as soon as it is complete. `plan` if it comes from a ChatGPT plan.
+priv fn answer(plan: bool, call: u64, status: u32, job: Job, heard: std.sync.Channel<Heard>, wanted: std.sync.Atomic<u64>, home: u32) -> Heard needs { Win32, Http } {
     let request = job.request
     defer drop_call(call)
     let raw = std.bytes.Bytes.new()
@@ -113,20 +119,15 @@ priv fn answer(call: u64, status: u32, job: Job, heard: std.sync.Channel<Heard>,
         let last = piece.is_empty()
         raw.push_bytes(piece)
         if status != 200 {
-            if last || raw.len() > 4000 { return broke(request, "The model server said $status. ${complaint(raw.to_str() ?? "")}") }
+            if last || raw.len() > 4000 { let said = raw.to_str() ?? ""; return broke(request, if plan { plan_refusal(status, said) } else { "The model server said $status. ${complaint(said)}" }) }
             continue
         }
         // Only whole lines are decoded, so a letter cut in half by the network is safe.
         let text = if last { raw.to_str() ?? "" } else { whole_lines(mut raw) }
-        for row in text.split("\n") {
-            if !row.starts_with("data:") { continue }
-            let data = std.text.trim(row[5..row.len()])
-            if data == "[DONE]" { last = true; break }
-            let v = std.json.Value.parse(data) catch { std.json.Bad { .. } => continue }
-            if v.get_view("error") is .Some(_) { return broke(request, "The model stopped. ${complaint(data)}") }
-            reply.gather(v)
-        }
-        if reply.hand_over(job, heard, home, last) is .Some(end) { return end }
+        let bad = reply.read_rows(text, plan)
+        if !bad.is_empty() { return broke(request, bad) }
+        if reply.hand_over(job, heard, home, reply.over || (last && !plan)) is .Some(end) { return end }
+        if last { return broke(request, TOO_EARLY) }
     }
 }
 
@@ -174,25 +175,35 @@ fn complaint(text: str) -> str {
     let v = std.json.Value.parse(text) catch { std.json.Bad { .. } => return "" }
     let .Some(e) = v.get_view("error") else { return "" }
     let words = if e.as_str() is .Some(s) { s } else if e.get_view("message") is .Some(m) { m.as_str() ?? "" } else { "" }
-    if words.len() > 300 { std.text.from_utf8_lossy(std.bytes.of_str(words)[0..300]) } else { words }
+    cut(words)
 }
+
+fn cut(words: str) -> str { if words.len() > 300 { std.text.from_utf8_lossy(std.bytes.of_str(words)[0..300]) } else { words.clone() } }
 
 const DESK_HELP: str = "The whole desktop, for orientation only. Points always mean the first picture."
 
+/// What the model gets to see, as JPEGs: the window, and perhaps the whole desktop, which needs `DESK_HELP` in front of it.
+fn Job.pictures(job: Job, m: Model) -> Vec<Vec<u8>> needs { std.tasks.Tasks, std.Unsafe } {
+    if !m.pictures { return [] }
+    let out = [photo(job.picture, LONG_EDGE).0.clone()]
+    if !job.desk.is_empty() { out.push(job.desk.clone()) }
+    out
+}
+
 priv fn body_of(m: Model, job: Job) -> str needs { std.tasks.Tasks, std.Unsafe } {
-    let shot: Vec<u8> = if m.pictures { photo(job.picture, LONG_EDGE).0 } else { Vec.new() }
+    let pictures = job.pictures(m)
+    if m.is_plan() { return plan_body(m, blood_rain.RULES, job.story, pictures) }
     let out = "{\"model\":${std.json.encode(m.name)},\"stream\":true,"
     if !m.effort.is_empty() { out.push("\"reasoning_effort\":${std.json.encode(m.effort)},") }
     if !m.tier.is_empty() { out.push("\"service_tier\":${std.json.encode(m.tier)},") }
     out.push("\"tools\":${blood_rain.tools(m.helped)},\"tool_choice\":\"auto\",")
     out.push("\"messages\":[{\"role\":\"system\",\"content\":${std.json.encode(blood_rain.RULES)}},{\"role\":\"user\",\"content\":")
-    if !shot.is_empty() {
-        out.push("[{\"type\":\"text\",\"text\":${std.json.encode(job.story)}},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/jpeg;base64,")
-        std.enc.push_base64(mut out, shot, shot.len(), .Standard)
-        out.push("\"}}")
-        if !job.desk.is_empty() {
-            out.push(",{\"type\":\"text\",\"text\":${std.json.encode(DESK_HELP)}},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/jpeg;base64,")
-            std.enc.push_base64(mut out, job.desk, job.desk.len(), .Standard)
+    if !pictures.is_empty() {
+        out.push("[{\"type\":\"text\",\"text\":${std.json.encode(job.story)}}")
+        for i in 0..pictures.len() {
+            if i == 1 { out.push(",{\"type\":\"text\",\"text\":${std.json.encode(DESK_HELP)}}") }
+            out.push(",{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/jpeg;base64,")
+            std.enc.push_base64(mut out, pictures[i], pictures[i].len(), .Standard)
             out.push("\"}}")
         }
         out.push("]")
@@ -201,12 +212,15 @@ priv fn body_of(m: Model, job: Job) -> str needs { std.tasks.Tasks, std.Unsafe }
     out
 }
 
+const PROBE_RULES: str = "Use the tools for every action. Text replies are ignored."
+const PROBE: str = "Call the rest tool now and write nothing else."
+
 /// The smallest non-streamed request that asks the model to call one of our tools.
 priv fn probe_body(m: Model) -> str {
     let out = "{\"model\":${std.json.encode(m.name)},\"stream\":false,"
     if !m.effort.is_empty() { out.push("\"reasoning_effort\":${std.json.encode(m.effort)},") }
     if !m.tier.is_empty() { out.push("\"service_tier\":${std.json.encode(m.tier)},") }
     out.push("\"tools\":${blood_rain.tools(m.helped)},\"tool_choice\":\"auto\",")
-    out.push("\"messages\":[{\"role\":\"system\",\"content\":\"Use the tools for every action. Text replies are ignored.\"},{\"role\":\"user\",\"content\":\"Call the rest tool now and write nothing else.\"}]}")
+    out.push("\"messages\":[{\"role\":\"system\",\"content\":\"$PROBE_RULES\"},{\"role\":\"user\",\"content\":\"$PROBE\"}]}")
     out
 }

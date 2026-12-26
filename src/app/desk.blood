@@ -43,7 +43,10 @@ fn Desk.serve(mut d: Desk, w: Wires, flags: Flags, once: str, parts: std.sync.Ch
         if !d.out.is_empty() { continue }
         d.show_state()
         let gliding = d.overlay.arrow.glide()
-        d.shell.turn(if gliding { 8 } else { 50 }, mut d.out)
+        // While orders run, each frame counts for them, and the panel holds still.
+        let beating = d.shell.session.orders.is_empty() && (d.overlay.ears || (d.shell.session.is_busy() && d.shell.session.hands != .Acting))
+        let wait = d.overlay.move_on(beating, 50)
+        d.shell.turn(if gliding { 8 } else { wait }, mut d.out)
         d.take_in(w, parts, pressed)
         d.use_ears(flags)
         if d.overlay.answered() { let card = d.overlay.card; d.tell(.Yes { card }) }
@@ -114,6 +117,7 @@ fn Desk.obey(mut d: Desk, move press: blood_rain.win.Press, w: Wires, flags: Fla
         .Stop => { d.overlay.stop_typing(); d.tell(.Quiet); d.tell(.Off) }
         .Quit => { d.tell(.Off); return true }
         .Settings => { let _ = blood_rain.win.start_us("--settings") }
+        .Tour => { let _ = blood_rain.win.start_us("--tour") }
         // The new one must not find this one, or it would only show the settings.
         .Again => { d.tell(.Off); d.overlay.move_out(); let _ = blood_rain.win.start_us(""); return true }
         .No => d.tell(.No)

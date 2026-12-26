@@ -1,7 +1,7 @@
-/// The thinker as a program that is installed on this PC, with the login it has: Claude Code or Codex. So a subscription is enough
+/// The thinker as a program that is installed on this PC, with the login it has: Claude Code. So a subscription is enough
 /// and no key is needed. It gets no tools of its own: it only writes down which of our tools it wants, and we do the rest.
 /// It stays open, because it needs a second to start. Each question is a new conversation, as our story says all there is.
-/// How the two are talked to is in `claude.blood` and `codex.blood`.
+/// How it is talked to is in `claude.blood`.
 namespace blood_rain.win
 
 priv const HOW: str = """
@@ -17,21 +17,16 @@ priv const LOOK_NS: u64 = 20_000_000
 /// So many looks without a word are too many when an answer must come at once: 30 seconds, as it may only just start.
 priv const QUIET: u64 = 1500
 
-@derive(Copy, Eq) pub enum Maker { Claude, Codex }
-
-/// `thread` and `turn` are what Codex calls the conversation and the question. `quiet` counts the looks since it last said something.
-/// If it is `lost`, it has ended or hangs, and a new one must take its place.
-pub linear struct Guest { child: std.sys.IoChild, got: std.bytes.Bytes, maker: Maker, model: Model, rules: str, thread: str, turn: str, quiet: u64, lost: bool }
+/// `quiet` counts the looks since it last said something. If it is `lost`, it has ended or hangs, and a new one must take its place.
+pub linear struct Guest { child: std.sys.IoChild, got: std.bytes.Bytes, quiet: u64, lost: bool }
 
 /// One thing it said. `Done` ends each question.
-pub enum Told { Text { piece: str }, Started { thread: str, turn: str }, Account { kind: str }, Page { url: str }, SignedIn { trouble: str }, Done { trouble: str }, Nothing, Gone }
+pub enum Told { Text { piece: str }, Done { trouble: str }, Nothing, Gone }
 
-/// Which program the settings name, if they name one.
-pub fn Model.guest(m: Model) -> Option<Maker> { if m.url == "claude" { .Some(.Claude) } else if m.url == "chatgpt" { .Some(.Codex) } else { .None } }
+/// True if the settings name Claude Code.
+pub fn Model.is_guest(m: Model) -> bool { m.url == "claude" }
 
-fn Maker.name(k: Maker) -> str { if k == .Claude { "Claude Code" } else { "Codex" } }
-
-/// Starts one of their commands. It inherits our settings, but not a key for an API: that would cost money although the person has a subscription.
+/// Starts one of its commands. It inherits our settings, but not a key for an API: that would cost money although the person has a subscription.
 fn run_theirs(move cmd: std.sys.Command) -> std.sys.IoChild needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     let env: Vec<str> = Vec.new()
     for e in std.sys.Env.vars_bytes() {
@@ -45,16 +40,16 @@ fn run_theirs(move cmd: std.sys.Command) -> std.sys.IoChild needs { std.sys.Env,
     let how = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: false, detached: true }
     std.sys.spawn_io(cmd, how) catch { std.sys.IoError { .. } => {
         // Installed only now, so our PATH does not have it yet.
-        cmd.program = if cmd.program == "claude" { "${std.sys.Env.var("USERPROFILE") ?? ""}/.local/bin/claude.exe" } else { "${std.sys.Env.var("LOCALAPPDATA") ?? ""}/Programs/OpenAI/Codex/bin/codex.exe" }
+        cmd.program = "${std.sys.Env.var("USERPROFILE") ?? ""}/.local/bin/claude.exe"
         std.sys.spawn_io(cmd, how)?
     } }
 }
 
-pub fn Guest.open(m: Model, maker: Maker) -> Guest needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+pub fn Guest.open(m: Model) -> Guest needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     let rules = "${blood_rain.RULES}$HOW${blood_rain.tools(m.helped)}"
-    let child = run_theirs(if maker == .Claude { claude_command(m, rules) } else { codex_command() })?
-    let g = Guest { child: move child, got: std.bytes.Bytes.new(), maker, model: m.clone(), rules, thread: "", turn: "", quiet: 0, lost: false }
-    if maker == .Claude { g.say(CLAUDE_FORGET); let _ = g.settle() } else { g.say(codex_hello()) }
+    let child = run_theirs(claude_command(m, rules))?
+    let g = Guest { child: move child, got: std.bytes.Bytes.new(), quiet: 0, lost: false }
+    g.forget()
     move g
 }
 
@@ -74,15 +69,13 @@ fn Guest.hear(mut g: Guest) -> Vec<Told> {
     let out: Vec<Told> = Vec.new()
     for row in whole_lines(mut g.got).split("\n") {
         let v = std.json.Value.parse(row) catch { std.json.Bad { .. } => continue }
-        let t = if g.maker == .Claude { claude_told(v) } else { codex_told(v) }
-        if t is .Started { thread, turn } { if !thread.is_empty() { g.thread = thread.clone() }; if !turn.is_empty() { g.turn = turn.clone() } }
-        out.push(move t)
+        out.push(claude_told(v))
     }
     out
 }
 
-fn Guest.gone(g: Guest) -> str { "${g.maker.name()} stopped by itself. Try it once more." }
-fn Guest.says(g: Guest, trouble: str) -> str { "${g.maker.name()} says: $trouble" }
+const GONE: str = "Claude Code stopped by itself. Try it once more."
+fn it_says(trouble: str) -> str { "Claude Code says: $trouble" }
 
 /// The same as `hear`, for an answer that must come at once. After too long a silence it counts as gone.
 fn Guest.hear_soon(mut g: Guest) -> Vec<Told> {
@@ -90,36 +83,21 @@ fn Guest.hear_soon(mut g: Guest) -> Vec<Told> {
     g.hear()
 }
 
-/// Asks something. `pictures` are JPEGs, the second one with `DESK_HELP`. If it says no at once, this gives why, and no answer will come.
-fn Guest.ask(mut g: Guest, words: str, pictures: Vec<Vec<u8>>) -> str {
-    if g.maker == .Claude { g.say(claude_question(words, pictures)); return "" }
-    g.thread = ""
-    g.turn = ""
-    g.quiet = 0
-    g.say(codex_thread(g.model, g.rules))
-    while g.thread.is_empty() { for t in g.hear_soon() { match t { .Done { trouble } => return g.says(trouble), .Gone => return g.gone(), _ => {} } } }
-    g.say(codex_question(g.model, g.thread, words, pictures))
-    ""
-}
+/// Asks something. `pictures` are JPEGs, the second one with `DESK_HELP`.
+fn Guest.ask(mut g: Guest, words: str, pictures: Vec<Vec<u8>>) { g.say(claude_question(words, pictures)) }
 
 /// Waits for the end of a question, and gives what went wrong in it.
 fn Guest.settle(mut g: Guest) -> str {
     g.quiet = 0
-    loop { for t in g.hear_soon() { match t { .Done { trouble } => return trouble.clone(), .Gone => return g.gone(), _ => {} } } }
+    loop { for t in g.hear_soon() { match t { .Done { trouble } => return trouble.clone(), .Gone => return GONE, _ => {} } } }
 }
 
 /// Forgets the question that is over.
-fn Guest.forget(mut g: Guest) {
-    if g.maker == .Claude { g.say(CLAUDE_FORGET); let _ = g.settle() } else { g.say(codex_forget(g.thread)) }
-}
+fn Guest.forget(mut g: Guest) { g.say(CLAUDE_FORGET); let _ = g.settle() }
 
 /// Lets go of a question that still runs, which takes a few milliseconds, and forgets it.
 fn Guest.stop(mut g: Guest) {
-    if g.maker == .Claude { g.say(CLAUDE_STOP) } else {
-        g.quiet = 0
-        while g.turn.is_empty() { for t in g.hear_soon() { if t is .Gone || t is .Done { .. } { return } } }
-        g.say(codex_stop(g.thread, g.turn))
-    }
+    g.say(CLAUDE_STOP)
     let _ = g.settle()
     if !g.lost { g.forget() }
 }
@@ -134,7 +112,7 @@ priv fn Guest.answer(mut g: Guest, job: Job, heard: std.sync.Channel<Heard>, wan
         let early: Option<Heard> = .None
         for t in g.hear() {
             match t {
-                .Gone => return broke(request, g.gone())
+                .Gone => return broke(request, GONE)
                 .Text { piece } => if early is .None {
                     line.push(piece)
                     let rows = [r.clone() for r in line.split("\n")]
@@ -145,7 +123,7 @@ priv fn Guest.answer(mut g: Guest, job: Job, heard: std.sync.Channel<Heard>, wan
                 .Done { trouble } => {
                     g.forget()
                     if early is .Some(end) { return end }
-                    if !trouble.is_empty() { return broke(request, g.says(trouble)) }
+                    if !trouble.is_empty() { return broke(request, it_says(trouble)) }
                     reply.add_line(line)
                     return reply.hand_over(job, heard, home, true) ?? broke(request, "")
                 }
@@ -157,8 +135,8 @@ priv fn Guest.answer(mut g: Guest, job: Job, heard: std.sync.Channel<Heard>, wan
 }
 
 /// Like `think`, but with a guest. One of these threads is enough, because it lets go of an old question at once.
-pub fn think_with_guest(m: Model, maker: Maker, fast: Model, jobs: std.sync.Channel<Call>, heard: std.sync.Channel<Heard>, wanted: std.sync.Atomic<u64>, home: u32) needs { std.tasks.Tasks, std.Unsafe, std.sys.Env, std.sys.Process, Win32, Sockets, Http } {
-    let g = Guest.open(m, maker) catch { std.sys.IoError { .. } => return }
+pub fn think_with_guest(m: Model, fast: Model, jobs: std.sync.Channel<Call>, heard: std.sync.Channel<Heard>, wanted: std.sync.Atomic<u64>, home: u32) needs { std.tasks.Tasks, std.Unsafe, std.sys.Env, std.sys.Process, Win32, Sockets, Http } {
+    let g = Guest.open(m) catch { std.sys.IoError { .. } => return }
     let quick = Fast.open(fast, PICK_MS)
     quick.warm()
     loop {
@@ -170,22 +148,16 @@ pub fn think_with_guest(m: Model, maker: Maker, fast: Model, jobs: std.sync.Chan
         if quickly && !job.first && (glance(quick, job, heard, home) || wanted.load(.Acquire) != job.request) { continue }
         if g.lost {
             g.close()
-            g = Guest.open(m, maker) catch { std.sys.IoError { .. } => {
-                let _ = heard.send(broke(job.request, "${maker.name()} does not start any more. Start Blood Rain again."))
+            g = Guest.open(m) catch { std.sys.IoError { .. } => {
+                let _ = heard.send(broke(job.request, "Claude Code does not start any more. Start Blood Rain again."))
                 let _ = Win32.post(home, SAW, 0, 0)
                 quick.close()
                 return
             } }
         }
-        let pictures: Vec<Vec<u8>> = Vec.new()
-        if m.pictures {
-            pictures.push(photo(job.picture, LONG_EDGE).0.clone())
-            if !job.desk.is_empty() { pictures.push(job.desk.clone()) }
-        }
-        let trouble = g.ask(job.story, pictures)
-        if quickly && job.first && glance(quick, job, heard, home) { if trouble.is_empty() { g.stop() }; continue }
-        let end = if trouble.is_empty() { g.answer(job, heard, wanted, home) } else { broke(job.request, trouble) }
-        let _ = heard.send(move end)
+        g.ask(job.story, job.pictures(m))
+        if quickly && job.first && glance(quick, job, heard, home) { g.stop(); continue }
+        let _ = heard.send(g.answer(job, heard, wanted, home))
         let _ = Win32.post(home, SAW, 0, 0)
     }
     quick.close()

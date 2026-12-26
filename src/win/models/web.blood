@@ -111,12 +111,13 @@ pub fn Wire.socket(l: Wire, m: Model) -> Result<u64, str> needs { Http } {
     if s == 0 { .Err("did not open the connection") } else { .Ok(s) }
 }
 
+/// With an empty `kind` it only asks for something, and `body` must be empty too.
 pub fn Wire.post_as(l: Wire, m: Model, kind: str, body: [u8]) -> Result<(u64, u32), u32> needs { Http } {
-    let r = Http.request(l.connect, std.sys.utf8_to_utf16_nul("POST"), l.path, 0, 0, 0, if l.secure { 0x00800000 } else { 0 })
+    let r = Http.request(l.connect, std.sys.utf8_to_utf16_nul(if kind.is_empty() { "GET" } else { "POST" }), l.path, 0, 0, 0, if l.secure { 0x00800000 } else { 0 })
     // Never follow a redirect: it could carry the key to another server.
     let no_redirects: u32 = 2
     let _ = Http.set(r, 63, mut no_redirects, 4)
-    let headers = "Content-Type: $kind\r\nAccept: text/event-stream\r\n"
+    let headers = if kind.is_empty() { "" } else { "Content-Type: $kind\r\nAccept: text/event-stream\r\n" }
     if !m.key.is_empty() { headers.push("Authorization: Bearer ${m.key}\r\n") }
     if !m.header.is_empty() { headers.push("${m.header}\r\n") }
     let wide = std.sys.utf8_to_utf16_nul(headers)

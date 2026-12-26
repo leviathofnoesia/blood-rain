@@ -1,0 +1,72 @@
+/// What moves in our own windows. All of it stands still if the person has turned off animations in Windows.
+namespace blood_rain.win
+
+/// `now` is the time in ms, or 0 if nothing may move. `since` is when this page came up, and `busy` while the person waits for something.
+@derive(Copy) struct Beat { now: u64, since: u64, busy: bool }
+
+/// How often our windows draw themselves.
+const FRAME_MS: i64 = 16
+
+const STILL: Beat = Beat { now: 0, since: 0, busy: false }
+
+/// How long this page is there.
+fn Beat.age(b: Beat) -> u64 { if b.now == 0 { 3600000 } else { b.now - std.num.min(b.since, b.now) } }
+
+/// From 0 at `from` to 1 at `to`, quick at first and slow at the end.
+fn eased(t: u64, from: u64, to: u64) -> f32 {
+    if t <= from { return 0.0 }
+    if t >= to { return 1.0 }
+    let left = 1.0 - (t - from).to_f32() / (to - from).to_f32()
+    1.0 - left * left * left
+}
+
+/// The part of `text` that is typed after `t`, one sign each 38 ms.
+fn typed(text: str, t: u64) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c in text.chars() { if n * 38 >= t { break }; out.push_char(c); n += 1 }
+    out
+}
+
+/// A ring on the water around `x`, `y`, `wide` to each side.
+fn Drawing.ripple(mut d: Drawing, x: f32, y: f32, wide: f32, alpha: f32) {
+    if alpha <= 0.01 { return }
+    let thick = 1.2 + wide * 0.02
+    let (on, off) = (ink(0xFF6A72, alpha), ink(0xFF6A72, 0.0))
+    for i in 0..48u64 {
+        let (a, b) = (i.to_f32() / 48.0 * 6.2831855, (i + 1).to_f32() / 48.0 * 6.2831855)
+        for (from, to, one, other) in [(wide - thick, wide, off, on), (wide, wide + thick, on, off)] {
+            let (p, q) = (on_water(x, y, a, from, one), on_water(x, y, b, from, one))
+            let (r, s) = (on_water(x, y, a, to, other), on_water(x, y, b, to, other))
+            d.tri(p, q, r)
+            d.tri(q, r, s)
+        }
+    }
+}
+
+/// The sea is seen from the side, so a ring on it is flat.
+priv fn on_water(x: f32, y: f32, turn: f32, wide: f32, c: simd<f16, 4>) -> Dot { Dot { x: x + std.f32.cos(turn) * wide, y: y + std.f32.sin(turn) * wide * 0.17, ink: c } }
+
+/// Our drop over the sea. On each new page it falls in, and while the person waits it beats.
+fn Drawing.play(mut d: Drawing, b: Beat, x: f32, line: f32) {
+    let t = b.age()
+    let rest = line - 26.0
+    let water = line + 13.0
+    if b.now == 0 { d.drop(x, rest, 25.0); return }
+    let fall = std.num.min(t, 380).to_f32() / 380.0
+    // After it has landed it swings a little, and less and less.
+    let after = if t < 380 { 0.0 } else { (t - 380).to_f32() / 1000.0 }
+    let swing = if t < 380 { 0.0 } else { std.f32.sin(after * 13.0) * 9.0 / (1.0 + after * after * 14.0) }
+    let calm = std.f32.sin((b.now % 100000).to_f32() * 0.0017) * 1.6
+    for wait in [380u64, 560, 760] {
+        if t > wait { let go = eased(t, wait, wait + 1500); d.ripple(x, water, 22.0 + 200.0 * go, 0.75 * (1.0 - go)) }
+    }
+    let size: f32 = 25.0
+    if b.busy && t > 900 {
+        let round = (t - 900) % 1300
+        size += 3.0 * (1.0 - eased(round, 0, 520))
+        let go = eased(round, 0, 1300)
+        d.ripple(x, water, 24.0 + 150.0 * go, 0.8 * (1.0 - go))
+    }
+    d.drop(x, -40.0 + (rest + 40.0) * fall * fall + swing + calm * (if t < 380 { 0.0 } else { 1.0 }), size)
+}

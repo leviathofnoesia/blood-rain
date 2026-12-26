@@ -12,10 +12,10 @@ priv fn read_call(job: Job, name: str, args: str) -> blood_rain.Written {
 /// True if this answer needs the computer to count.
 pub fn needs_count(words: str, story: blood_rain.Story) -> bool { std.text.lower(words).contains("how many") && !story.told(COUNT_HELP) }
 
-/// The calls so far, in order. Those before `next` were handed over, and `count` of them do something.
-pub struct Reply { names: Vec<str>, args: Vec<str>, next: u64, count: u64 }
+/// The calls so far, in order. Those before `next` were handed over, and `count` of them do something. `over` once the model said that this is all.
+pub struct Reply { names: Vec<str>, args: Vec<str>, next: u64, count: u64, over: bool }
 
-pub fn Reply.new() -> Reply { Reply { names: Vec.new(), args: Vec.new(), next: 0, count: 0 } }
+pub fn Reply.new() -> Reply { Reply { names: Vec.new(), args: Vec.new(), next: 0, count: 0, over: false } }
 
 /// Hands over the calls that are complete, or all of them with `last`. Gives the end of the plan once it is there.
 pub fn Reply.hand_over(mut r: Reply, job: Job, heard: std.sync.Channel<Heard>, home: u32, last: bool) -> Option<Heard> needs { Win32 } {
@@ -36,6 +36,20 @@ pub fn Reply.hand_over(mut r: Reply, job: Job, heard: std.sync.Channel<Heard>, h
         }
     }
     if last { .Some(Heard { event: .PlanEnd { request, rest: false }, trouble: "" }) } else { .None }
+}
+
+/// Takes in whole lines of a stream. `plan` if they come from a ChatGPT plan. Gives what went wrong, or "".
+fn Reply.read_rows(mut r: Reply, text: str, plan: bool) -> str {
+    for row in text.split("\n") {
+        if !row.starts_with("data:") { continue }
+        let data = std.text.trim(row[5..row.len()])
+        if data == "[DONE]" { if !plan { r.over = true }; break }
+        let v = std.json.Value.parse(data) catch { std.json.Bad { .. } => continue }
+        if plan { let bad = r.follow(v); if !bad.is_empty() { return bad }; continue }
+        if v.get_view("error") is .Some(_) { return "The model stopped. ${complaint(data)}" }
+        r.gather(v)
+    }
+    ""
 }
 
 /// Adds the pieces of tool calls in one message of a chat completion, by the index of each call.
