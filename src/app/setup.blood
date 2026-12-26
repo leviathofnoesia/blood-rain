@@ -1,0 +1,71 @@
+/// Gets everything ready before a session: the thinker, and the fast model if this PC can run it.
+namespace blood_rain.app
+
+/// Waits for the thinker and the fast model. `pages` get what to show. Without a `window` a trouble is the end.
+/// `.None` if there is nothing to start, and then the last page says why.
+fn get_ready(mut set: Settings, keys: str, pages: std.sync.Channel<blood_rain.win.Page>, answers: std.sync.Channel<blood_rain.win.Choice>, window: bool) -> Option<Models> needs { std.sys.Fs, blood_rain.win.Ui, blood_rain.win.Safe, Senses, blood_rain.win.Win32 } {
+    let chosen = env("URL").is_empty()
+    let (fresh, saved) = (false, true)
+    let models = Models.from_settings(set, chosen)
+    let why = ""
+    // The person pressed "Change" in the settings.
+    let ask = window && !set.chosen("CHOOSE").is_empty()
+    if ask { set.set("CHOOSE", ""); let _ = set.save() }
+    loop {
+        if ask || models.thinker.url.is_empty() || !why.is_empty() {
+            let _ = pages.send(.Choose { why: why.clone() })
+            if !window { return .None }
+            match answers.recv() catch { std.sync.ChannelClosed { .. } => return .None } {
+                .Use { url, model, key } => { set.use_thinker(url, model, key); fresh = true }
+                _ => return .None
+            }
+            chosen = true
+            ask = false
+            models = Models.from_settings(set, chosen)
+        }
+        let _ = pages.send(.Wait { what: "Connecting to your thinker", part: -1.0, can_skip: false })
+        why = models.problem(pages)
+        if why.is_empty() { break }
+        if !chosen { why = "A setting that begins with BLOOD_RAIN does not work. $why" }
+    }
+    if fresh {
+        // The settings may have changed while the person was signing in.
+        let latest = Settings.read()
+        latest.use_thinker(set.chosen("URL"), set.chosen("MODEL"), set.chosen("KEY"))
+        saved = latest.save()
+    }
+    let note = models.open_eyes(set.get("QUICK_URL"), pages, answers, window)
+    if !saved { note = "Your choice could not be saved, so the next start asks again. $note" }
+    let _ = pages.send(.Ready { note, keys: keys.clone(), ears: !models.ears.url.is_empty(), fresh })
+    .Some(models)
+}
+
+/// Starts Saccade if it is wanted, which it is if nothing else is set and the graphics card can run it. Without it all still works, only slower.
+/// Gives what the person should know, or "".
+priv fn Models.open_eyes(mut m: Models, wanted: str, pages: std.sync.Channel<blood_rain.win.Page>, answers: std.sync.Channel<blood_rain.win.Choice>, window: bool) -> str needs { std.sys.Fs, Senses, blood_rain.win.Win32 } {
+    if !wanted.is_empty() && wanted != "saccade" { return "" }
+    if wanted.is_empty() && !blood_rain.win.can_see() { return "This PC has no graphics card for the fast model, so clicks take longer. It needs an NVIDIA RTX 30 or newer with 4 GB." }
+    let fast = blood_rain.win.Model.at(blood_rain.win.SACCADE, "", "d1")
+    fast.route = "/systemone"
+    let tell: std.sync.Channel<blood_rain.win.Doing> = std.sync.Channel.unbounded()
+    let skip = std.sync.Atomic.new(0u64)
+    let model_home = std.sys.Env.var("SACCADE_HOME") ?? "${std.sys.Env.var("LOCALAPPDATA") ?? "."}/saccade"
+    let done = std.sync.Atomic.new(0u64)
+    let trouble = ""
+    scope {
+        let work = fork {
+            let bad = blood_rain.win.start_saccade(fast, model_home, tell, skip)
+            done.store(1, .Release)
+            bad
+        }
+        while done.load(.Acquire) == 0 {
+            while tell.try_recv() is .Ok(d) { let _ = pages.send(.Wait { what: d.what, part: d.part, can_skip: window }) }
+            if answers.try_recv() is .Ok(x) { if x is .Skip { skip.store(1, .Release) } }
+            blood_rain.win.Win32.sleep(50)
+        }
+        trouble = std.tasks.Task.join_ok(move work)
+    }
+    std.sync.Channel.release(move tell)
+    if trouble.is_empty() { m.fast = move fast; m.thinker.helped = true; return "" }
+    if trouble == blood_rain.win.STOPPED { "Clicks take longer without the fast model. The next start goes on with the download." } else { trouble }
+}

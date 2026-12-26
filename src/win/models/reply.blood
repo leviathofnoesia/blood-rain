@@ -1,0 +1,79 @@
+/// What a thinker answers: tool calls that come in bit by bit. Each one is handed over as soon as it is whole.
+namespace blood_rain.win
+
+priv const COUNT_HELP: str = "Models miscount. Use count on one of the things. Only if the number itself is written on the screen, say it again."
+
+/// `counts` if the person wants a number and the model has not been told yet to let the computer count.
+priv fn read_call(job: Job, name: str, args: str) -> blood_rain.Written {
+    if job.counts && name == "say" { return .Bad { why: COUNT_HELP } }
+    blood_rain.read_tool(name, args, job.view, job.picture)
+}
+
+/// True if this answer needs the computer to count.
+pub fn needs_count(words: str, story: blood_rain.Story) -> bool { std.text.lower(words).contains("how many") && !story.told(COUNT_HELP) }
+
+/// The calls so far, in order. Those before `next` were handed over, and `count` of them do something.
+pub struct Reply { names: Vec<str>, args: Vec<str>, next: u64, count: u64 }
+
+pub fn Reply.new() -> Reply { Reply { names: Vec.new(), args: Vec.new(), next: 0, count: 0 } }
+
+/// Hands over the calls that are complete, or all of them with `last`. Gives the end of the plan once it is there.
+pub fn Reply.hand_over(mut r: Reply, job: Job, heard: std.sync.Channel<Heard>, home: u32, last: bool) -> Option<Heard> needs { Win32 } {
+    let request = job.request
+    while r.next < r.names.len() {
+        let (name, args) = (r.names[r.next].clone(), r.args[r.next].clone())
+        if !last && (name.is_empty() || !complete(args)) { return .None }
+        r.next += 1
+        if name.is_empty() && args.is_empty() { continue }
+        match read_call(job, name, args) {
+            .Rest => return .Some(Heard { event: .PlanEnd { request, rest: true }, trouble: "" })
+            .Bad { why } => return .Some(Heard { event: .Garbled { request, call: "$name $args. $why" }, trouble: "" })
+            .Do { op, at, careful } => {
+                r.count += 1
+                let _ = heard.send(Heard { event: .Planned { request, line: blood_rain.Line { n: request * 1000 + r.count, op: move op, at: move at, careful } }, trouble: "" })
+                let _ = Win32.post(home, SAW, 0, 0)
+            }
+        }
+    }
+    if last { .Some(Heard { event: .PlanEnd { request, rest: false }, trouble: "" }) } else { .None }
+}
+
+/// Adds the pieces of tool calls in one message of a chat completion, by the index of each call.
+/// Hidden thinking and plain text arrive in other fields and are ignored.
+pub fn Reply.gather(mut r: Reply, v: std.json.Value) {
+    let .Some(choices) = v.get_view("choices") else { return }
+    let .Some(first) = choices.at_view(0) else { return }
+    let .Some(delta) = first.get_view("delta") else { return }
+    let .Some(calls) = delta.get_view("tool_calls") else { return }
+    for i in 0..calls.len() {
+        let .Some(call) = calls.at_view(i) else { continue }
+        let raw = if call.get_view("index") is .Some(x) { x.as_i64() ?? 0 } else { i.to_i64() }
+        if raw < 0 || raw >= 128 { continue }
+        let idx = raw.to_u64()
+        while r.names.len() <= idx { r.names.push(""); r.args.push("") }
+        if idx < r.next { continue }
+        let .Some(function) = call.get_view("function") else { continue }
+        if function.get_view("name") is .Some(n) { r.names[idx] = "${r.names[idx]}${n.as_str() ?? ""}" }
+        if function.get_view("arguments") is .Some(a) { r.args[idx] = "${r.args[idx]}${a.as_str() ?? ""}" }
+    }
+}
+
+/// Adds a call that is written as one line of text: `{"name":"rest","arguments":{}}`. Other lines are ignored.
+pub fn Reply.add_line(mut r: Reply, line: str) {
+    let text = std.text.trim(line)
+    if !text.starts_with("{") { return }
+    let v = std.json.Value.parse(text) catch { std.json.Bad { .. } => std.json.Value.Null }
+    // A line that makes no sense goes into the story as it is, and the thinker is asked again.
+    r.names.push(if v.get_view("name") is .Some(n) { n.as_str() ?? "?" } else { "?" })
+    r.args.push(if v.get_view("arguments") is .Some(a) { std.json.encode(a) } else { "$text" })
+}
+
+/// True once the streamed arguments form a complete JSON object.
+priv fn complete(text: str) -> bool {
+    let t = std.text.trim(text)
+    if t.len() < 2 { return false }
+    if !t.starts_with("{") || !t.ends_with("}") { return false }
+    let parsed = std.json.Value.parse(t) catch { std.json.Bad { .. } => return false }
+    let _ = parsed
+    true
+}

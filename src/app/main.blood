@@ -1,9 +1,12 @@
-/// Blood Rain. Without arguments it waits for Ctrl+Shift+Space, which starts the live session.
-/// `blood-rain "what to do"` starts one with these words in the next window that comes to the front,
+/// Blood Rain. Started with a double click it shows a window, in which the person connects a thinker, and then waits for Ctrl+Shift+Space.
+/// `blood-rain "what to do"` starts a session with these words in the next window that comes to the front,
 /// and ends once there is nothing left to do.
-/// The settings come from BLOOD_RAIN_URL, _KEY, _MODEL, _EFFORT, _TIER, _HEADER and _PICTURES.
-/// BLOOD_RAIN_QUICK_URL, _KEY and _MODEL add a fast model that picks clicks and looks at pictures for orders. Optional.
-/// With BLOOD_RAIN_QUICK_URL=saccade that model runs on this PC, in the `saccade.exe` next to this program.
+/// The setup program is this one too, with the other files behind its code. `--uninstall` removes it, `--settings` shows the settings, and
+/// `--background` starts without a window.
+/// The settings come from BLOOD_RAIN_URL, _KEY, _MODEL, _EFFORT, _TIER, _HEADER and _PICTURES. They win over what was chosen in the window.
+/// With BLOOD_RAIN_URL=claude or =chatgpt the thinker is the Claude Code or the Codex that is installed here, with the login it has.
+/// The fast model, which picks clicks and looks at pictures for orders, is Saccade next to this program if the graphics card can run it.
+/// BLOOD_RAIN_QUICK_URL, _KEY and _MODEL choose another one, and BLOOD_RAIN_QUICK_URL=none none.
 /// BLOOD_RAIN_EARS_URL, _KEY and _MODEL are a transcription server. Without it you can only type.
 /// In _HEADER, `{session}` becomes an id that stays the same for the whole run.
 namespace blood_rain.app
@@ -11,97 +14,123 @@ namespace blood_rain.app
 priv const START_MS: u64 = 60000
 
 /// What it takes to show something.
-bundle Paper = { std.sys.Fs, blood_rain.win.Win32, blood_rain.win.Gdi, blood_rain.win.Paint, blood_rain.win.Ui }
+bundle Paper = { std.sys.Fs, blood_rain.win.Win32, blood_rain.win.Gdi, blood_rain.win.Paint, blood_rain.win.Ui, blood_rain.win.Tray }
 
 /// What the threads need on top of that.
-bundle Senses = { std.tasks.Tasks, std.Unsafe, blood_rain.win.Com, blood_rain.win.Frames, blood_rain.win.Mic, blood_rain.win.Sockets, blood_rain.win.Http }
+bundle Senses = { blood_rain.win.Programs, std.tasks.Tasks, std.Unsafe, std.sys.Env, std.sys.Process, blood_rain.win.Com, blood_rain.win.Frames, blood_rain.win.Mic, blood_rain.win.Sockets, blood_rain.win.Http }
 
 /// `fast` and `ears` have an empty `url` when they are not set.
 struct Models { thinker: blood_rain.win.Model, fast: blood_rain.win.Model, ears: blood_rain.win.Model }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } {
     provide { std.Unsafe } {
-        provide { std.tasks.PoolTasks, blood_rain.win.Win32, blood_rain.win.Gdi, blood_rain.win.Com, blood_rain.win.Frames, blood_rain.win.Mic, blood_rain.win.Sockets, blood_rain.win.Http, blood_rain.win.Programs, blood_rain.win.Paint, blood_rain.win.Ui, ui.WindowHost } { start() }
+        provide { std.tasks.PoolTasks, std.sys.Env.Snapshot, blood_rain.win.Win32, blood_rain.win.Gdi, blood_rain.win.Com, blood_rain.win.Frames, blood_rain.win.Mic, blood_rain.win.Sockets, blood_rain.win.Http, blood_rain.win.Programs, blood_rain.win.Paint, blood_rain.win.Ui, blood_rain.win.Tray, blood_rain.win.Gpu, blood_rain.win.Shelf, blood_rain.win.Safe, ui.WindowHost } { start() }
     }
 }
 
 fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
 
-/// Says why it cannot start, in a box when there is no terminal to read.
-fn refuse(text: str, alone: bool) -> u8 needs { std.sys.Stdio, blood_rain.win.Ui } {
-    if alone { let _ = blood_rain.win.Ui.tell(0, std.sys.utf8_to_utf16_nul(text), std.sys.utf8_to_utf16_nul("Blood Rain"), 0x10) } else { say(text) }
+/// Says why it cannot start, in a box when there is no terminal to read. Then all of it ends, because our start window still waits.
+fn refuse(text: str, alone: bool) -> u8 needs { std.sys.Stdio, blood_rain.win.Ui, blood_rain.win.Win32 } {
+    if alone { blood_rain.win.complain(text); blood_rain.win.Win32.exit(2) } else { say(text) }
     2
 }
 
-fn setting(name: str) -> str needs { std.sys.Env } { std.sys.Env.var("BLOOD_RAIN_$name") ?? "" }
-
-fn Models.from_settings() -> Models needs { std.sys.Env, blood_rain.win.Win32 } {
-    let ears = blood_rain.win.Model.at(setting("EARS_URL"), setting("EARS_KEY"), setting("EARS_MODEL"))
+/// `chosen` if the person has just chosen a thinker in the window, which then wins over the environment.
+fn Models.from_settings(s: Settings, chosen: bool) -> Models needs { std.sys.Env, blood_rain.win.Win32 } {
+    let own_ears = env("EARS_URL").is_empty()
+    let ears = blood_rain.win.Model.at(s.together("EARS_URL", own_ears), s.together("EARS_KEY", own_ears), s.together("EARS_MODEL", own_ears))
     ears.route = if blood_rain.win.is_along(ears) { "" } else { "/audio/transcriptions" }
     ears.patience_ms = 15000
-    let fast = if setting("QUICK_URL") == "saccade" { blood_rain.win.Model.at(blood_rain.win.SACCADE, "", "d1") } else { blood_rain.win.Model.at(setting("QUICK_URL"), setting("QUICK_KEY"), setting("QUICK_MODEL")) }
+    // Saccade is added once it runs.
+    let url = s.get("QUICK_URL")
+    let own_quick = env("QUICK_URL").is_empty()
+    let fast = blood_rain.win.Model.at(if url == "saccade" || url == "none" { "" } else { url }, s.together("QUICK_KEY", own_quick), s.together("QUICK_MODEL", own_quick))
     fast.route = "/systemone"
-    let thinker = blood_rain.win.Model.at(setting("URL"), setting("KEY"), setting("MODEL"))
-    thinker.effort = setting("EFFORT")
-    thinker.tier = setting("TIER")
-    thinker.header = setting("HEADER").replace("{session}", "blood-rain-${blood_rain.win.Win32.ticks()}-${blood_rain.win.Win32.thread_id()}")
-    thinker.pictures = setting("PICTURES") != "0"
+    let thinker = blood_rain.win.Model.at(s.together("URL", chosen), s.together("KEY", chosen), s.together("MODEL", chosen))
+    thinker.effort = env("EFFORT")
+    thinker.tier = env("TIER")
+    thinker.header = env("HEADER").replace("{session}", "blood-rain-${blood_rain.win.Win32.ticks()}-${blood_rain.win.Win32.thread_id()}")
+    thinker.pictures = env("PICTURES") != "0"
     thinker.helped = !fast.url.is_empty()
     Models { thinker: move thinker, fast: move fast, ears: move ears }
 }
 
 /// Why these models cannot be used, or "".
-fn Models.problem(m: Models) -> str needs { blood_rain.win.Http } {
-    if m.thinker.url.is_empty() { return "Set BLOOD_RAIN_URL and BLOOD_RAIN_MODEL first. The README lists the settings." }
-    let problem = m.thinker.problem()
+fn Models.problem(m: Models, pages: std.sync.Channel<blood_rain.win.Page>) -> str needs { std.sys.Env, std.sys.Process, blood_rain.win.Ui, blood_rain.win.Http } {
+    let guest = m.thinker.guest()
+    let problem = if guest.is_some() { "" } else { m.thinker.problem() }
     if problem.is_empty() && !m.fast.url.is_empty() { problem = m.fast.problem() }
     if problem.is_empty() && !m.ears.url.is_empty() { problem = m.ears.problem() }
-    if problem.is_empty() { blood_rain.win.check_tools(m.thinker) } else { problem }
+    if !problem.is_empty() { return problem }
+    let .Some(maker) = guest else { return blood_rain.win.check_tools(m.thinker) }
+    blood_rain.win.check_guest(m.thinker, maker, pages)
 }
 
-fn start() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Process, blood_rain.win.Programs, Paper, Senses, ui.WindowHost } {
+fn start() -> u8 needs { std.sys.Stdio, blood_rain.win.Shelf, blood_rain.win.Gpu, blood_rain.win.Safe, Paper, Senses, ui.WindowHost } {
     let words = std.sys.Env.arg(0) ?? ""
-    // Started with a double click, so the terminal window is only ours. Take it away, but not while Saccade needs it to show how far it is.
+    // Without a terminal of its own, it writes on the one it was started from.
+    if !words.is_empty() { let _ = blood_rain.win.Ui.join_terminal(-1) }
+    // Started with a double click, so the terminal window is only ours. Take it away.
     let pids: [u32; 2] = [0, 0]
     let alone = blood_rain.win.Ui.sharing_terminal(mut pids, 2) < 2
-    let models = Models.from_settings()
-    let ours = setting("QUICK_URL") == "saccade"
-    if alone && !ours { let _ = blood_rain.win.Ui.leave_terminal() }
-    let problem = models.problem()
-    if problem.is_empty() && ours {
-        problem = blood_rain.win.get_saccade(std.sys.Env.var("SACCADE_HOME") ?? "${std.sys.Env.var("LOCALAPPDATA") ?? "."}/saccade")
-        if problem.is_empty() {
-            say("Saccade loads its model. This takes 10 to 20 seconds.")
-            problem = blood_rain.win.start_saccade(models.fast)
-        }
-        if problem.is_empty() { say("Ready. Press Ctrl+Shift+Space.") }
-        if alone { let _ = blood_rain.win.Ui.leave_terminal() }
-    }
-    if !problem.is_empty() { return refuse(problem, alone) }
+    if alone { let _ = blood_rain.win.Ui.leave_terminal() }
     // Our windows and the parts must agree on what a pixel is, before the first of them opens.
     let _ = blood_rain.win.Win32.dpi_context(-4)
+    if words.is_empty() { if blood_rain.win.Parcel.open() is .Some(parcel) { return install(parcel) } }
+    if words == "--uninstall" { blood_rain.win.show_uninstall(); return 0 }
+    // Whoever starts it once more wants to see something of it.
+    if words == "--settings" || (words.is_empty() && blood_rain.win.is_running()) { change_settings(); return 0 }
+    let quiet = words == "--background"
+    if quiet { if blood_rain.win.is_running() { return 0 }; words = "" }
+    // Until the drop is there, `is_running` does not know of another copy. One that is about to end gets a moment for it.
+    if words.is_empty() && !blood_rain.win.is_only_one("start", 3000) {
+        return if quiet { 0 } else { refuse("Blood Rain is open already, or it still starts. Look for its window, or for the drop next to the clock.", alone) }
+    }
     let parts: std.sync.Channel<blood_rain.win.KitAsk> = std.sync.Channel.unbounded()
     let pressed: std.sync.Channel<blood_rain.win.Pressed> = std.sync.Channel.unbounded()
+    let pages: std.sync.Channel<blood_rain.win.Page> = std.sync.Channel.unbounded()
+    let answers: std.sync.Channel<blood_rain.win.Choice> = std.sync.Channel.unbounded()
     let code: u8 = 0
     let fonts = "${std.sys.Env.var("SystemRoot") ?? "C:/Windows"}/Fonts"
     // `ui` works only on the first thread. The session and its hooks share the other one.
     scope {
-        let work = fork { live(words, alone, fonts, models, parts, pressed) }
+        let work = fork { prepare_and_live(words, alone, fonts, pages, answers, parts, pressed) }
+        // Closed before all was ready, so the person does not want it now. What we started ends with us.
+        if alone && words.is_empty() && !blood_rain.win.show_welcome(quiet, pages, answers) { blood_rain.win.Win32.exit(0) }
+        while answers.try_recv() is .Ok(a) { if a is .Settings { let _ = blood_rain.win.start_us("--settings") } }
         blood_rain.win.show_parts(parts, pressed)
         code = std.tasks.Task.join_ok(move work)
     }
     std.sync.Channel.release(move parts)
     std.sync.Channel.release(move pressed)
+    std.sync.Channel.release(move pages)
+    std.sync.Channel.release(move answers)
     code
 }
 
-/// The live session, on the thread that owns the hooks and the panel. Comes back only if it cannot start, and closes `parts` then.
-fn live(words: str, alone: bool, fonts: str, models: Models, parts: std.sync.Channel<blood_rain.win.KitAsk>, pressed: std.sync.Channel<blood_rain.win.Pressed>) -> u8 needs { std.sys.Stdio, Paper, Senses } {
+fn prepare_and_live(words: str, alone: bool, fonts: str, pages: std.sync.Channel<blood_rain.win.Page>, answers: std.sync.Channel<blood_rain.win.Choice>, parts: std.sync.Channel<blood_rain.win.KitAsk>, pressed: std.sync.Channel<blood_rain.win.Pressed>) -> u8 needs { std.sys.Stdio, blood_rain.win.Safe, Paper, Senses } {
     defer std.sync.Channel.close(parts)
+    let window = alone && words.is_empty()
+    let settings = Settings.read()
+    let .Some(keys) = blood_rain.win.free_keys(settings.get("HOTKEY")) else { return refuse("Other apps use all the keys that could start Blood Rain.", alone) }
+    let .Some(models) = get_ready(mut settings, blood_rain.win.KEYS[keys].0, pages, answers, window) else {
+        if window { return 0 }
+        let why = ""
+        while pages.try_recv() is .Ok(p) { if p is .Choose { why: x } { why = x.clone() } }
+        return refuse(if why.is_empty() { "No thinker is connected. Start blood-rain.exe with a double click, or set BLOOD_RAIN_URL." } else { why }, alone)
+    }
+    live(words, alone, fonts, keys, models, parts, pressed)
+}
+
+/// The live session, on the thread that owns the hooks and the panel. Comes back only if it cannot start.
+fn live(words: str, alone: bool, fonts: str, keys: u64, models: Models, parts: std.sync.Channel<blood_rain.win.KitAsk>, pressed: std.sync.Channel<blood_rain.win.Pressed>) -> u8 needs { std.sys.Stdio, Paper, Senses } {
     let .Some(shell) = blood_rain.win.Shell.new() else { return refuse("Windows refused the mouse and keyboard hooks.", alone) }
-    let .Some(overlay) = blood_rain.win.Overlay.open(fonts) else { shell.close(); return refuse("Another app uses Ctrl+Shift+Space. Blood Rain may already be running.", alone) }
+    let .Some(overlay) = blood_rain.win.Overlay.open(fonts, keys) else { shell.close(); return refuse("Another app has just taken ${blood_rain.win.KEYS[keys].0}. Start Blood Rain again.", alone) }
     shell.panel = overlay.panel
     shell.edit = overlay.edit
+    if words.is_empty() { overlay.move_in(blood_rain.win.KEYS[keys].0) }
+    shell.tray = overlay.home
     overlay.can_hear = !models.ears.url.is_empty()
     if !words.is_empty() && !wait_for_window(mut shell) { overlay.close(); shell.close(); return refuse("No window was chosen.", alone) }
     run(Desk.new(move shell, move overlay), models, words, parts, pressed)

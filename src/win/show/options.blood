@@ -1,0 +1,113 @@
+/// The window with the settings. It is a program of its own, so it cannot hold up a session.
+namespace blood_rain.win
+
+/// What can be changed in the window. `thinker` is only shown. `ears_key` is empty if a saved key stays as it is.
+pub struct Options { thinker: str, model: str, keys: u64, quick: bool, ears: bool, ears_key: str, startup: bool }
+
+pub enum Decision { Nothing, Save { options: Options }, OtherThinker }
+
+priv enum OptionMsg { Other, Model(ui.FieldChange), Unfold, Keys(u64), Quick, Voice(u64), EarsKey(ui.FieldChange), Startup, Check, Get, Help, Save, Close, Beat }
+
+priv struct OptionState { o: Options, had_key: bool, old_keys: u64, model: ui.TextField, ears_key: ui.TextField, unfolded: bool, note: str, newer: bool, ask: bool, page: str, end: Option<Decision>, now: u64 }
+
+/// Shows the settings until they are saved or left. `had_key` if a key for speech is saved already. Use it on the first thread.
+pub fn show_options(o: Options, had_key: bool) -> Decision needs { std.Unsafe, std.tasks.Tasks, Win32, Ui, Tray, Gpu, Http, ui.WindowHost } {
+    let r = ui.app.Runner.open<u64, OptionMsg>()
+    defer r.close()
+    r.set_idle_wait_ms(30)
+    let calm = wants_calm()
+    let kind = standing(780.0)
+    let dressed = false
+    let s = OptionState { o: o.clone(), had_key, old_keys: o.keys, model: ui.TextField { value: o.model.clone() }, ears_key: ui.TextField {}, unfolded: false, note: "", newer: false, ask: false, page: "", end: .None, now: 0 }
+    let asks: std.sync.Channel<bool> = std.sync.Channel.unbounded()
+    let found: std.sync.Channel<Result<str, str>> = std.sync.Channel.unbounded()
+    scope {
+        let looking = fork { loop {
+            let _ = asks.recv() catch { std.sync.ChannelClosed { .. } => break }
+            let _ = found.send(newest_version())
+        } }
+        loop {
+            if !calm { s.now = Win32.ticks() }
+            while found.try_recv() is .Ok(x) { s.hear_version(x); r.invalidate_all() }
+            let open = r.next(mut s, |_s, mut sh| {
+                sh.window_with(1, "Blood Rain settings", ui.app.WindowSpec { kind, screen_share_private: true })
+                if !calm { sh.every("beat", std.time.millis(33), .Beat) }
+            }, |_id, s, mut v| s.draw(mut v), |mut s, move m, mut _c| s.press(move m))
+            if !dressed { dressed = dress() }
+            if std.mem.replace(mut s.ask, false) { let _ = asks.send(true) }
+            if !s.page.is_empty() { browse(std.mem.take(mut s.page)) }
+            if s.o.keys != s.old_keys && s.note.is_empty() && !are_free(s.o.keys) { s.note = "Another app uses ${KEYS[s.o.keys].0}. Choose other keys."; s.o.keys = s.old_keys; r.invalidate_all() }
+            if !open { s.end = .Some(.Nothing) }
+            if s.end.is_some() { break }
+        }
+        std.sync.Channel.close(asks)
+        std.tasks.Task.join_ok(move looking)
+    }
+    std.sync.Channel.release(move asks)
+    std.sync.Channel.release(move found)
+    s.end ?? .Nothing
+}
+
+priv fn are_free(keys: u64) -> bool needs { Ui } {
+    if Ui.hotkey(0, 9, KEYS[keys].1, KEYS[keys].2) == 0 { return false }
+    let _ = Ui.drop_hotkey(0, 9)
+    true
+}
+
+priv fn OptionState.hear_version(mut s: OptionState, x: Result<str, str>) {
+    s.newer = if x is .Ok(v) { is_newer(v, blood_rain.VERSION) } else { false }
+    s.note = match x { .Ok(v) => if s.newer { "Version $v is here." } else { "You have the newest version." }, .Err(why) => why.clone() }
+}
+
+priv fn OptionState.press(mut s: OptionState, move m: OptionMsg) {
+    match move m {
+        .Other => s.end = .Some(.OtherThinker)
+        .Model(c) => { let _ = s.model.apply_change(c) }
+        .Unfold => s.unfolded = !s.unfolded
+        .Keys(i) => { s.unfolded = false; s.o.keys = i; s.note = "" }
+        .Quick => s.o.quick = !s.o.quick
+        .Voice(i) => s.o.ears = i == 1
+        .EarsKey(c) => { let _ = s.ears_key.apply_change(c) }
+        .Startup => s.o.startup = !s.o.startup
+        .Check => { s.note = "Asking GitHub"; s.ask = true }
+        .Get => s.page = NEWEST_PAGE
+        .Help => s.page = "https://github.com/leviathofnoesia/blood-rain#readme"
+        .Save => {
+            s.o.model = std.text.trim(s.model.value)
+            s.o.ears_key = std.text.trim(s.ears_key.value)
+            if s.o.ears && s.o.ears_key.is_empty() && !s.had_key { s.note = "Paste a key of OpenAI for the voice, or choose Windows voice typing."; return }
+            s.end = .Some(.Save { options: s.o.clone() })
+        }
+        .Close => s.end = .Some(.Nothing)
+        .Beat => {}
+    }
+}
+
+priv fn OptionState.draw(s: OptionState, mut v: ui.View<OptionMsg>) {
+    page(mut v, s.now, "Settings", |mut v| {
+        v.scroll("all", ui.Box { h: .Fill }) { mut v =>
+            v.col("list", ui.Box { gap: 14.0 }) { mut v =>
+                v.row("who", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    v.text_box("name", "Thinker: ${s.o.thinker}", .Fill, .Fixed(22.0), v.style(words_style(15.0, false, false)))
+                    ui.kit.button(mut v, "other", "Change", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .Other)
+                }
+                ui.kit.field(mut v, "model", "Its model. Leave this empty for the usual one", s.model, .Dark, |move c| .Model(move c))
+                v.text("keys", "Keys that start it", v.style(words_style(13.0, false, true)))
+                ui.kit.select(mut v, "pick", "", [KEYS[0].0, KEYS[1].0, KEYS[2].0, KEYS[3].0, KEYS[4].0], .Some(s.o.keys), s.unfolded, .Dark, .Unfold, |i| .Keys(i))
+                ui.kit.switch(mut v, "quick", "Fast clicks with this PC's graphics card", s.o.quick, .Quick, .Dark)
+                ui.kit.switch(mut v, "startup", "Start together with Windows", s.o.startup, .Startup, .Dark)
+                v.text("voice", "Voice", v.style(words_style(13.0, false, true)))
+                ui.kit.segments(mut v, "ears", ["Windows voice typing", "OpenAI"], if s.o.ears { 1 } else { 0 }, PAGE_W - SIDE * 2.0, .Dark, |i| .Voice(i))
+                if s.o.ears { ui.kit.field(mut v, "key", if s.had_key { "Key of OpenAI. Leave this empty to keep the saved one" } else { "Key of OpenAI. You pay OpenAI for what it hears" }, s.ears_key, .Dark, |move c| .EarsKey(move c)) }
+                v.row("version", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    v.text_box("number", "Version ${blood_rain.VERSION}", .Fill, .Fixed(22.0), v.style(words_style(15.0, false, false)))
+                    ui.kit.button(mut v, "help", "Help", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .Help)
+                    if s.newer { ui.kit.button(mut v, "get", "Get it", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .Get) } else { ui.kit.button(mut v, "check", "Check for updates", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .Check) }
+                }
+            }
+        }
+        if !s.note.is_empty() { v.text_box("note", s.note, .Fill, .Fixed(40.0), v.style(words_style(14.0, true, false))) }
+        big(mut v, "save", "Save", true, .Save)
+        big(mut v, "close", "Cancel", false, .Close)
+    })
+}

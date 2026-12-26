@@ -24,8 +24,8 @@ A model-agnostic screen agent for Windows, written in Blood with no dependencies
 
 - This repo is public. Saccade (`leviathofnoesia/saccade`) is private and goes out only as `saccade.exe`, so do not link it. Everything that is pushed can be read by everybody for ever, so look at the diff for keys, names and paths first. Commit as `130219913+leviathofnoesia@users.noreply.github.com`; the plain name `leviath` belongs to somebody else on GitHub.
 - The history from before 2026-12-25 is in the private `blood-rain-source`. The hype edit has clips with rights that are not ours: never publish it.
-- `master` takes changes only by pull request with the review of the owner (`.github/CODEOWNERS`), and `v*` tags cannot be moved. Actions are pinned to a commit; keep it so.
-- For a release: build from fresh clones, pack `blood-rain.exe`, `saccade.exe` (with `--release`), `READ ME.txt`, `LICENSE.txt` and `licenses/` (the notices of the installed Blood, and `LICENSE-tusk`) like the last zip, look for paths and keys in the exe, then `gh release create`. The README links to `blood-rain.mp4` in the latest release, so attach the film each time.
+- `master` takes changes only by pull request with green checks. Only the owner has write access, so nobody else can merge; give it to nobody without a rule for approval. And `v*` tags cannot be moved. Actions are pinned to a commit; keep it so.
+- For a release: build from fresh clones (`saccade.exe` with `--release`), then `build/pack.exe <blood-rain.exe> <saccade.exe> release <out>` makes the setup program and the `blood-rain.exe` with icon and no terminal. The zip has that one, `saccade.exe`, the two texts and `licenses/`. Copy `release/licenses/` again from the installed Blood after an update of it. Then look for paths and keys in the exe, then `gh release create`. The README links to `blood-rain.mp4` in the latest release, so attach the film each time.
 
 ## How it fits together
 
@@ -37,7 +37,18 @@ One session never ends. Three parts run at the same time: the reflex (`standing.
 
 ## Rules that are not obvious from the code
 
-- `BLOOD_RAIN_QUICK_URL=saccade` starts the `saccade.exe` next to us (`saccade.blood`), hidden and in a job, so it ends with us. The download of its model runs before we leave the terminal, because the terminal shows the progress.
+- Without a setting we start the `saccade.exe` next to us (`saccade.blood`) if `saccade check` says that the card can run it, hidden and in a job, so it ends with us.
+- The version stands in `src/version.blood`, `package.blood` and `release/READ ME.txt`. Change them together.
+- The setup program is `blood-rain.exe` with the other files behind it (`parcel.blood`), so there is one code base. `pack` also writes into the finished exe what Blood cannot set: no terminal, the icon, and that Windows takes its libraries only from System32.
+- The picture of the setup (`storm_shader.blood`) is one pixel shader over the desktop. It is off if Windows' animations are off. `release/storm.wav` was made with ElevenLabs, and its drop falls at 1.55 s, like `HIT` in the shader.
+- Settings and setup are windows of a second process, or of this one before a session. A second start finds the first by the hidden window of the tray (`tray.blood`) and shows the settings. `Again` must take that window away before it starts the new copy.
+- Windows gives the front to another program when our window in front closes. So `dress` brings each new window of ours forward, and whoever opens the next program calls `let_come_forward` before its own window is gone.
+- Our windows are black in every photo and recording because of `screen_share_private`. The edges of triangles in `ui` are soft, so draw solid things twice, cut in other places (`brand.blood`), or lines shine through.
+- A person who installs this knows nothing of terminals: unpack, start, choose a thinker, use. The window for that (`welcome.blood`) runs on the first thread, and `setup.blood` on the other one tells it what to show.
+- Claude Code and Codex are only thinkers (`guest.blood`), never the fast model. We start the person's own program and never read its login. A key for an API is taken out of its settings, or the person would pay twice.
+- A guest stays open, because it needs a second to start. Each question starts from an empty conversation. An old question is dropped in about 35 ms, so one thread is enough.
+- `std.sys.Env` cannot be used in a forked thread, but `std.sys.Env.Snapshot` can. `blood check` does not find such worker errors, only `blood build` does.
+- To see the window without the person noticing, start the program on a desktop of its own (`CreateDesktopW`) and read it with `PrintWindow`. Take `screen_share_private` out of a scratch copy first, or the picture is black.
 - Saccade listens before its model is loaded, so an open port is no sign that it is ready; ask it something. We keep five connections to it open at the same time.
 - `Session.handle` and its effects must run on the one thread that owns the input hook. With two threads, an old action can fire after a takeover.
 - A new line of a plan needs a screen from after the last action. An order's click makes that screen old too (`dirty`).

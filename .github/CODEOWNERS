@@ -1,2 +1,2 @@
-# Every change needs the review of the owner.
+# The owner is asked to look at every change. Only the owner has write access, so nobody else can merge.
 * @leviathofnoesia

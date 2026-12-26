@@ -1,0 +1,167 @@
+/// The picture of the start: a drop falls on a sea that nobody can see. The wave shows the sea, and blood starts to rain.
+/// One program for the graphics card draws each dot. Times are in seconds, and `HIT` is when the drop touches the sea.
+/// The person's own desktop stays visible where the picture is see-through.
+namespace blood_rain.win
+
+const STORM: str = """
+cbuffer Now : register(b0) { float2 size; float t; float leave; };
+static const float HIT = 1.55;
+static const float SKYLINE = 0.03;
+static const float DOWN = -0.20;
+static const float LENS = 1.25;
+
+float4 vs(uint i : SV_VertexID) : SV_Position { return float4(i == 1 ? 3 : -1, i == 2 ? -3 : 1, 0, 1); }
+
+float hash(float2 p) { p = frac(p * float2(123.34, 456.21)); p += dot(p, p + 45.32); return frac(p.x * p.y); }
+float2 hash2(float2 p) { return float2(hash(p), hash(p + 17.17)); }
+float noise(float2 p) {
+    float2 i = floor(p), f = frac(p); f = f * f * (3 - 2 * f);
+    return lerp(lerp(hash(i), hash(i + float2(1, 0)), f.x), lerp(hash(i + float2(0, 1)), hash(i + float2(1, 1)), f.x), f.y);
+}
+
+// How far the wave has come, slow at first and then all the way to the skyline.
+float reach(float s) { return s <= 0 ? 0 : 2.2 * s + 5.2 * s * s * s + 0.01 * (exp(min(5.4 * s, 14.0)) - 1); }
+
+// Rings of single drops of rain, each in its own square of the sea.
+float splashes(float2 p, float cell, float wet) {
+    float2 q = p / cell, id = floor(q);
+    float when = t * 1.25 + hash(id) * 7.0, turn = floor(when), age = frac(when);
+    float2 at = 0.3 + 0.4 * hash2(id + turn * 3.1);
+    if (hash(id * 1.7 + turn) > wet) return 0;
+    float d = length(frac(q) - at), r = age * 0.3;
+    return sin((d - r) * 60.0) * exp(-pow((d - r) * 16.0, 2.0)) * (1 - age) * cell * 0.028;
+}
+
+float swell(float2 p) {
+    float h = 0.030 * sin(p.y * 1.7 + p.x * 0.6 - t * 1.5) + 0.022 * sin(p.x * 2.3 - p.y * 1.1 - t * 1.9);
+    return h + 0.07 * (noise(p * 1.4 + float2(t * 0.35, -t * 0.5)) - 0.5) + 0.03 * (noise(p * 4.1 - t * 0.6) - 0.5);
+}
+
+float sea(float2 p, float2 from, float far, float s, float wet) {
+    float behind = far - length(p - from);
+    if (behind <= 0) return 0;
+    float near = 1.0 / (1.0 + 0.10 * p.y), wide = 8.5 / (1.0 + 0.16 * length(p - from));
+    float rings = -sin(behind * wide) * exp(-behind * 0.42) * 0.115 * (1 + 0.06 * p.y);
+    float calm = smoothstep(0.0, 2.5, behind) * smoothstep(0.3, 1.8, s);
+    return (rings + calm * swell(p)) + near * calm * (splashes(p, 0.9, wet) + splashes(p + 3.7, 0.55, wet));
+}
+
+float3 sky(float3 d, float s) {
+    float glow = smoothstep(0.7, 2.6, s);
+    float3 c = float3(0.010, 0.0008, 0.0016) + float3(0.34, 0.006, 0.016) * exp(-abs(d.y) * 9.0) * glow;
+    c += float3(0.95, 0.10, 0.08) * exp(-abs(d.y) * 24.0 - d.x * d.x * 5.0) * glow * 0.8;
+    return c * (0.75 + 0.5 * noise(d.xy * float2(3.0, 14.0) + float2(t * 0.05, 0)));
+}
+
+// A round drop with a tip. Below zero is inside.
+float tear(float2 p, float r, float tip) {
+    p.x = abs(p.x);
+    float r2 = r * 0.05, b = (r - r2) / tip, a = sqrt(1 - b * b), k = dot(p, float2(-b, a));
+    if (k < 0) return length(p) - r;
+    if (k > a * tip) return length(p - float2(0, tip)) - r2;
+    return dot(p, float2(a, b)) - r;
+}
+float melt(float a, float b, float k) { float h = max(k - abs(a - b), 0) / k; return min(a, b) - h * h * k * 0.25; }
+
+// The falling drop, and then what jumps up where it went in.
+float liquid(float2 p) {
+    float s = t - HIT;
+    if (s < 0) {
+        float grown = smoothstep(0.15, 0.95, t), fall = max(t - 1.12, 0) / (HIT - 1.12);
+        if (grown <= 0) return 1;
+        float r = 0.066 * grown * (1 + 0.03 * sin(t * 17.0) * (1 - fall));
+        float y = lerp(0.27 - 0.02 * grown, DOWN, fall * fall);
+        return tear(p - float2(0, y), r * (1 - 0.10 * fall), r * lerp(1.5, 2.9, max(1 - grown, fall)));
+    }
+    float d = 1;
+    if (s >= 1.5) return d;
+    p.y -= DOWN;
+    // The crown: a thin wall that opens, with a torn rim, and beads that fly off its points.
+    float open = 0.05 + 0.20 * pow(s, 0.7), wall = 0.105 * sin(saturate(s / 0.52) * 3.14159);
+    if (s < 0.52) {
+        float up = saturate(p.y / max(wall, 0.001)), side = open * (0.80 + 0.20 * up * up), x = clamp(p.x / side, -1, 1);
+        float turn = asin(x), low = -0.22 * side * cos(turn), points = pow(0.5 + 0.5 * cos(turn * 11.0 + 0.6), 3.0);
+        float rim = wall * (0.52 + 0.55 * points * (0.7 + 0.3 * sin(turn * 5.0 + 2.0))) + low * 0.6;
+        d = max(max(abs(p.x) - side, low - p.y), p.y - rim) * 0.6;
+    }
+    for (int i = 0; i < 14; i++) {
+        float2 h = hash2(float2(i, 3.0)); float a = (i + h.x) * 0.4488, lift = 0.44 + 0.46 * h.y;
+        float2 bead = float2(cos(a) * (0.05 + (0.22 + 0.22 * h.x) * s), sin(a) * 0.03 + lift * s - 1.15 * s * s);
+        d = melt(d, length(p - bead) - (0.0035 + 0.0065 * h.x) * step(sin(a) * 0.03, bead.y), 0.010);
+    }
+    // Then the sea springs back in the middle and throws up one last bead.
+    float back = saturate((s - 0.34) / 0.95);
+    if (back > 0) {
+        float up = 0.165 * sin(back * 3.14159);
+        float2 q = p; q.y -= clamp(q.y, 0, up);
+        d = melt(d, length(q) - (0.010 + 0.022 * exp(-max(p.y, 0) * 40.0)) * saturate(up * 25), 0.03);
+        d = melt(d, length(p - float2(0, up + 0.045 * back)) - 0.019 * saturate(up * 20), 0.03);
+    }
+    return d;
+}
+
+float3 shine(float2 p, float d, float r) {
+    float2 e = float2(0.0015, 0);
+    float2 g = normalize(float2(liquid(p + e.xy) - liquid(p - e.xy), liquid(p + e.yx) - liquid(p - e.yx)) + 1e-6);
+    float edge = 1 - saturate(-d / r);
+    float3 n = normalize(float3(g * edge, sqrt(saturate(1 - edge * edge)) + 0.05));
+    float light = saturate(dot(n, normalize(float3(-0.45, 0.65, 0.62))));
+    float3 c = float3(0.62, 0.006, 0.020) * (0.16 + 0.95 * light) + float3(0.30, 0.0, 0.01) * pow(edge, 3.0) * saturate(-n.y + 0.4);
+    c += float3(1.0, 0.86, 0.80) * (pow(light, 60.0) * 1.1 + 0.22 * smoothstep(0.86, 0.97, dot(n, normalize(float3(0.75, 0.1, 0.6)))));
+    return c;
+}
+
+// Thin threads that fall fast. The near ones are longer and brighter.
+float3 rain(float2 p, float wet) {
+    float3 c = 0;
+    for (int i = 0; i < 6; i++) {
+        float deep = i / 5.0, many = lerp(26.0, 120.0, deep), fast = lerp(2.9, 1.5, deep), high = lerp(0.95, 0.42, deep);
+        float2 q = p; q.x += q.y * 0.045;
+        float lane = floor(q.x * many), h = hash(float2(lane, i * 7.0));
+        float y = q.y / high + t * fast / high + h * 9.0, one = floor(y), f = frac(y);
+        if (hash(float2(lane * 1.3 + i, one)) > wet * 0.42) continue;
+        float x = abs(frac(q.x * many) - 0.3 - 0.4 * hash(float2(one, lane))) / many * size.y;
+        float thread = exp(-x * x / lerp(1.7, 0.5, deep)) * smoothstep(0.24, 0.0, f) * smoothstep(0.0, 0.006, f);
+        c += lerp(float3(0.95, 0.03, 0.06), float3(1.0, 0.75, 0.68), exp(-f * 60.0) * 0.6) * thread * lerp(0.95, 0.28, deep);
+    }
+    return c;
+}
+
+float4 ps(float4 at : SV_Position) : SV_Target {
+    float2 p = float2(at.x - 0.5 * size.x, 0.5 * size.y - at.y) / size.y;
+    float s = t - HIT, far = reach(s), wet = smoothstep(1.5, 3.6, s);
+    float dark = 0.66 * smoothstep(0.0, 0.9, t) * (1 - 0.35 * exp(-dot(p, p) * 6.0));
+    float3 c = 0; float a = dark;
+    float3 look = normalize(float3(p.x, p.y - SKYLINE, LENS));
+    float storm = smoothstep(1.0, 2.3, s);
+    c = sky(look, s) * storm; a = max(a, storm);
+    if (p.y < SKYLINE) {
+        float z = LENS / (SKYLINE - p.y); float2 q = float2(p.x * z / LENS, z), from = float2(0, LENS / (SKYLINE - DOWN));
+        float behind = far - length(q - from);
+        if (behind > 0) {
+            float e = 0.012 * (1 + z * 0.12), h = sea(q, from, far, s, wet);
+            float hx = (sea(q + float2(e, 0), from, far, s, wet) - h) / e, hz = (sea(q + float2(0, e), from, far, s, wet) - h) / e;
+            float flat = 1.0 / (1.0 + z * 0.045);
+            float3 n = normalize(float3(-hx * flat, 1, -hz * flat)), d = normalize(float3(q.x, -1, q.y)), r = reflect(d, n);
+            r.y = abs(r.y);
+            float gloss = 0.03 + 0.97 * pow(1 - saturate(dot(n, -d)), 5.0);
+            float lit = saturate(dot(n, normalize(float3(-0.35, 0.75, -0.45))));
+            float3 water = float3(0.115, 0.0012, 0.0045) * (0.25 + 1.1 * lit * lit);
+            float spark = pow(saturate(dot(r, normalize(float3(-0.30, 0.62, 0.72)))), 90.0);
+            water += sky(r, max(s, 1.3)) * gloss * 1.5 + float3(1.0, 0.45, 0.40) * spark * 0.55;
+            // The first edge catches the light, so the wave can be followed to the skyline.
+            water += float3(0.95, 0.06, 0.07) * exp(-pow(behind - 0.25, 2.0) * 9.0 / (1 + z * 0.1)) * 0.35 * exp(-s * 0.5);
+            float seen = smoothstep(0.0, 0.5 + 0.02 * z, behind);
+            c = lerp(c, water, seen); a = lerp(a, 1.0, seen);
+        }
+    }
+    c += rain(p, wet); a = saturate(a + dot(rain(p, wet), 0.33));
+    float d = liquid(p), soft = 0.8 / size.y, body = smoothstep(soft, -soft, d);
+    if (body > 0) { c = lerp(c, shine(p, d, s < 0 ? 0.062 : 0.016), body); a = lerp(a, 1.0, body); }
+    c *= 1 - 0.35 * dot(p, p);
+    c = pow(saturate(c * 1.15 / (1 + 0.18 * c)), 1 / 2.2);
+    c += (hash(at.xy + frac(t) * 61.0) - 0.5) / 255.0 * step(0.001, a);
+    // See-through dots carry their own share of light already.
+    return float4(min(saturate(c), a > 0.999 ? 1 : a + saturate(c)), a) * (1 - leave);
+}
+"""

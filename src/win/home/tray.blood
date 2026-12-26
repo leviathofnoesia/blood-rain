@@ -1,0 +1,79 @@
+/// The drop next to the clock, which is there as long as Blood Rain runs. Its window is also how a second start finds the first one.
+namespace blood_rain.win
+
+pub shareable extern service Tray {
+    fn icon(how: u32, @ptr about: [u32]) -> i32 = "Shell_NotifyIconW";
+    fn load(module: u64, id: u64) -> u64 = "LoadIconW";
+    fn menu() -> u64 = "CreatePopupMenu";
+    fn add(menu: u64, flags: u32, id: u64, @ptr text: [u16]) -> i32 = "AppendMenuW";
+    fn pick(menu: u64, flags: u32, x: i32, y: i32, reserved: i32, window: u64, area: u64) -> i32 = "TrackPopupMenu";
+    fn drop(menu: u64) -> i32 = "DestroyMenu";
+}
+
+priv const HOME: str = "Blood Rain at home"
+/// The messages of our window: from the icon, and from another start of this program.
+priv const ICON: u32 = 0x8001
+priv const FROM_US: u32 = 0x8002
+priv const END: u64 = 1
+priv const AGAIN: u64 = 2
+
+/// Shows the drop next to the clock. `keys` start a session.
+pub fn Overlay.move_in(mut o: Overlay, keys: str) needs { Win32, Ui, Tray } {
+    o.home = Ui.create(0x80, wide("STATIC"), wide(HOME), 0x80000000, 0, 0, 1, 1, 0, 0, 0, 0)
+    let _ = Tray.icon(0, about_icon(o.home, "Blood Rain\nStart with $keys"))
+}
+
+/// Not Windows' own struct, but its 976 bytes: the handles are cut in halves, and the text begins at 40.
+priv fn about_icon(window: u64, tip: str) -> [u32; 244] needs { Win32, Tray } {
+    let out: [u32; 244] = [0; 244]
+    let own = Tray.load(Win32.module(0), 1)
+    let icon = if own == 0 { Tray.load(0, 32512) } else { own }
+    for (i, v) in [(0u64, 976u64), (2, window & 0xFFFFFFFF), (3, window >> 32), (4, 1), (5, 7), (6, ICON.to_u64()), (8, icon & 0xFFFFFFFF), (9, icon >> 32)] { out[i] = v.to_u32() }
+    let text = wide(tip)
+    for i in 0..std.num.min(text.len(), 127) { out[10 + i / 2] = out[10 + i / 2] | text[i].to_u32() << (i % 2 * 16).to_u32() }
+    out
+}
+
+pub fn Overlay.move_out(mut o: Overlay) needs { Win32, Ui, Tray } {
+    if o.home == 0 { return }
+    let _ = Tray.icon(2, about_icon(o.home, ""))
+    let _ = Ui.destroy(o.home)
+    o.home = 0
+}
+
+/// What a message to our window means.
+fn Overlay.read_home(o: Overlay, m: Msg) -> Option<Press> needs { Win32, Ui, Tray } {
+    if m.message == FROM_US { return if m.wparam == END { .Some(.Quit) } else if m.wparam == AGAIN { .Some(.Again) } else { .None } }
+    if m.message != ICON { return .None }
+    if m.lparam == 0x202 { return .Some(.Settings) }
+    if m.lparam != 0x205 { return .None }
+    let menu = Tray.menu()
+    defer { let _ = Tray.drop(menu) }
+    for (id, name) in [(1u64, "Tell it what to do"), (2, "Settings"), (0, ""), (3, "Quit Blood Rain")] { let _ = Tray.add(menu, if id == 0 { 0x800 } else { 0 }, id, wide(name)) }
+    let at = Point { x: 0, y: 0 }
+    let _ = Win32.cursor(mut at)
+    // Without this the menu would stay open after a click somewhere else.
+    let _ = Ui.front(o.home)
+    let picked = Tray.pick(menu, 0x182, at.x, at.y, 0, o.home, 0)
+    if picked == 1 { .Some(.Open) } else if picked == 2 { .Some(.Settings) } else if picked == 3 { .Some(.Quit) } else { .None }
+}
+
+priv fn running_home() -> u64 needs { Shelf } { Shelf.find(wide("STATIC"), wide(HOME)) }
+
+/// False if another copy still holds `name` after `ms`. Whoever gets it holds it until its first thread ends, so ask on that one.
+pub fn is_only_one(name: str, ms: u32) -> bool needs { Shelf, Programs } { let h = Shelf.lock(0, 0, wide("Blood Rain $name")); h == 0 || Programs.wait(h, ms) != 0x102 }
+
+/// True if Blood Rain already runs.
+pub fn is_running() -> bool needs { Shelf } { running_home() != 0 }
+
+/// The Blood Rain that runs starts once more, to use new settings. False if none runs.
+pub fn restart_running() -> bool needs { Shelf } { let _ = Shelf.let_come_forward(-1); let h = running_home(); h != 0 && Shelf.tell(h, FROM_US, AGAIN, 0) != 0 }
+
+/// Ends the Blood Rain that runs, and waits until it is gone. False if it stays.
+pub fn close_running() -> bool needs { Win32, Shelf } {
+    let h = running_home()
+    if h == 0 { return true }
+    let _ = Shelf.tell(h, FROM_US, END, 0)
+    for _ in 0..100u32 { if running_home() == 0 { Win32.sleep(300); return true }; Win32.sleep(100) }
+    false
+}

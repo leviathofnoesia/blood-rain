@@ -28,7 +28,7 @@ fn Desk.new(move shell: blood_rain.win.Shell, move overlay: blood_rain.win.Overl
 fn Desk.tell(mut d: Desk, move e: blood_rain.Event) needs { blood_rain.win.Win32 } { d.shell.tell(move e, mut d.out) }
 
 /// Runs until the person quits, or until all is done when `once` is not empty. True if that went well.
-fn Desk.serve(mut d: Desk, w: Wires, flags: Flags, once: str, parts: std.sync.Channel<blood_rain.win.KitAsk>, pressed: std.sync.Channel<blood_rain.win.Pressed>) -> bool needs { std.sys.Stdio, Paper } {
+fn Desk.serve(mut d: Desk, w: Wires, flags: Flags, once: str, parts: std.sync.Channel<blood_rain.win.KitAsk>, pressed: std.sync.Channel<blood_rain.win.Pressed>) -> bool needs { std.sys.Stdio, std.sys.Process, blood_rain.win.Programs, Paper } {
     if !once.is_empty() {
         d.tell(.On)
         d.listen(once, false, true)
@@ -100,18 +100,22 @@ fn Desk.use_ears(mut d: Desk, flags: Flags) needs { blood_rain.win.Win32 } {
 }
 
 /// Does what a press on the panel or one of our keys asks for. True if that is the end.
-fn Desk.obey(mut d: Desk, move press: blood_rain.win.Press, w: Wires, flags: Flags) -> bool needs { std.sys.Stdio, blood_rain.win.Win32, blood_rain.win.Ui } {
+fn Desk.obey(mut d: Desk, move press: blood_rain.win.Press, w: Wires, flags: Flags) -> bool needs { std.sys.Stdio, blood_rain.win.Win32, blood_rain.win.Gdi, blood_rain.win.Ui, blood_rain.win.Tray, std.sys.Process, blood_rain.win.Programs } {
     match move press {
         // With ears the first press only starts to listen. The next one opens the box.
         .Open => {
             let fresh = !d.shell.session.on
             w.warm()
+            d.overlay.step_aside()
             d.tell(.On)
             if fresh && d.overlay.can_hear { flags.open.store(1, .Release) } else { d.overlay.start_typing() }
         }
         .Close => d.overlay.stop_typing()
         .Stop => { d.overlay.stop_typing(); d.tell(.Quiet); d.tell(.Off) }
         .Quit => { d.tell(.Off); return true }
+        .Settings => { let _ = blood_rain.win.start_us("--settings") }
+        // The new one must not find this one, or it would only show the settings.
+        .Again => { d.tell(.Off); d.overlay.move_out(); let _ = blood_rain.win.start_us(""); return true }
         .No => d.tell(.No)
         .Send { words } => { d.overlay.stop_typing(); d.listen(words, false, true) }
     }

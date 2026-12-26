@@ -3,6 +3,7 @@
   "type": "module",
   "scripts": {
     "build:app": "blood build blood_rain.app.main -o build/blood-rain.exe",
+    "build:pack": "blood build blood_rain.pack.main -o build/pack.exe",
     "build:sim": "blood build blood_rain.sim.main -o build/sim.exe",
     "build:hands": "blood build blood_rain.hands.main -o build/hands.exe",
     "test:hands": "npm run build:hands && build\\hands.exe",

@@ -1,6 +1,6 @@
 Package {
     name: "blood_rain"
-    version: "0.2.0"
+    version: "0.4.0"
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
@@ -20,15 +20,21 @@ Package {
             "@indirect", "CoInitializeEx", "CoUninitialize", "CoCreateInstance", "SysFreeString", "VariantClear",
             "CreateDIBSection", "UpdateLayeredWindow", "SetWindowPos", "SetWindowLongPtrW", "SetWindowDisplayAffinity", "CreateFontW",
             "RegisterHotKey", "UnregisterHotKey", "MonitorFromWindow", "MonitorFromPoint", "GetMonitorInfoW", "GetDpiForWindow",
-            "CreateWindowExW", "DestroyWindow", "SendMessageW", "SetForegroundWindow", "ShowWindow",
+            "CreateWindowExW", "DestroyWindow", "SendMessageW", "SetForegroundWindow", "GetActiveWindow", "ShowWindow",
             "GetConsoleProcessList", "FreeConsole", "MessageBoxW",
             "WinHttpOpen", "WinHttpConnect", "WinHttpOpenRequest", "WinHttpSetTimeouts", "WinHttpSetOption", "WinHttpSendRequest",
             "WinHttpReceiveResponse", "WinHttpQueryHeaders", "WinHttpReadData", "WinHttpCloseHandle", "WinHttpWebSocketCompleteUpgrade", "WinHttpWebSocketSend", "WinHttpWebSocketReceive", "GetLastError",
             "WSAStartup", "socket", "setsockopt", "connect", "send", "recv", "closesocket", "WSAGetLastError", "WSAIoctl",
-            "CreateProcessW", "WaitForSingleObject", "CreateJobObjectW", "SetInformationJobObject", "AssignProcessToJobObject",
+            "CreateProcessW", "WaitForSingleObject", "GetExitCodeProcess", "ShellExecuteW", "CreateJobObjectW", "SetInformationJobObject", "AssignProcessToJobObject",
+            "D3DCompile", "DCompositionCreateDevice", "PlaySoundW", "SystemParametersInfoW",
+            "RegSetKeyValueW", "RegGetValueW", "RegDeleteKeyValueW", "RegDeleteTreeW", "SHGetFolderPathW", "FindWindowW", "CreateMutexW", "PostMessageW", "AllowSetForegroundWindow",
+            "Shell_NotifyIconW", "LoadIconW", "CreatePopupMenu", "AppendMenuW", "TrackPopupMenu", "DestroyMenu",
+            "CryptProtectData", "CryptUnprotectData", "LocalAlloc", "LocalFree", "AttachConsole",
+            "BeginUpdateResourceW", "UpdateResourceW", "EndUpdateResourceW",
             // Used only by test/hands.blood, which opens its own window.
-            "GetWindowRect", "GetLastInputInfo", "FindWindowW", "QueryPerformanceCounter", "QueryPerformanceFrequency",
+            "GetWindowRect", "GetLastInputInfo", "QueryPerformanceCounter", "QueryPerformanceFrequency",
         ]
-        windows: Link { libs: ["user32", "advapi32", "gdi32", "dwmapi", "ole32", "oleaut32", "winhttp", "ws2_32", "dxgi", "d3d11"] }
+        // With libvcruntime nobody needs to install the C++ runtime of Microsoft first.
+        windows: Link { libs: ["libvcruntime", "user32", "shell32", "advapi32", "gdi32", "dwmapi", "ole32", "oleaut32", "winhttp", "ws2_32", "dxgi", "d3d11", "d3dcompiler", "dcomp", "winmm", "crypt32"] }
     }
 }

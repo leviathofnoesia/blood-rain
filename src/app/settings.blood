@@ -1,0 +1,56 @@
+/// The settings. An environment variable BLOOD_RAIN_<name> wins over what was chosen in our windows, which is one line `NAME=value` each
+/// in a file. They stay in memory too, so a choice counts also when the file cannot be written.
+namespace blood_rain.app
+
+struct Settings { lines: Vec<(str, str)> }
+
+/// These are locked before they are written.
+priv fn is_secret(name: str) -> bool { name == "KEY" || name.ends_with("_KEY") }
+
+/// The folder of our settings.
+priv fn home() -> str needs { std.sys.Env } { "${std.sys.Env.var("LOCALAPPDATA") ?? "."}/Blood Rain" }
+
+fn env(name: str) -> str needs { std.sys.Env } { std.sys.Env.var("BLOOD_RAIN_$name") ?? "" }
+
+fn Settings.read() -> Settings needs { std.sys.Env, std.sys.Fs, blood_rain.win.Safe } {
+    let s = Settings { lines: Vec.new() }
+    let text = std.sys.Fs.read_text("${home()}/settings.txt") catch { std.sys.IoError { .. } => return s, std.Malformed { .. } => return s }
+    for line in text.split("\n") {
+        let cut = line.find("=") ?? 0
+        if cut == 0 { continue }
+        let (name, value) = ("${line[0..cut]}", std.text.trim(line[cut + 1..line.len()]))
+        s.set(name, if is_secret(name) { blood_rain.win.unseal(value) } else { "$value" })
+    }
+    s
+}
+
+fn Settings.set(mut s: Settings, name: str, value: str) {
+    for i in 0..s.lines.len() { if s.lines[i].0 == name { s.lines[i].1 = value.clone(); return } }
+    s.lines.push((name.clone(), value.clone()))
+}
+
+/// What was chosen in our windows, or "".
+fn Settings.chosen(s: Settings, name: str) -> str { for (n, v) in s.lines { if n == name { return v.clone() } }; "" }
+
+fn Settings.get(s: Settings, name: str) -> str needs { std.sys.Env } { let e = env(name); if e.is_empty() { s.chosen(name) } else { e } }
+
+/// The address, key and model of one service belong together, or a key could go to the address of another. `own` if the ones from our windows
+/// count, and not the environment.
+fn Settings.together(s: Settings, name: str, own: bool) -> str needs { std.sys.Env } { if own { s.chosen(name) } else { env(name) } }
+
+fn Settings.use_thinker(mut s: Settings, url: str, model: str, key: str) { s.set("URL", url); s.set("MODEL", model); s.set("KEY", key) }
+
+/// False if the file cannot be written. Then it stays as it was.
+fn Settings.save(s: Settings) -> bool needs { std.sys.Env, std.sys.Fs, blood_rain.win.Safe } {
+    let out = ""
+    for (name, value) in s.lines {
+        if value.is_empty() { continue }
+        let safe = value.clone()
+        if is_secret(name) { let .Some(locked) = blood_rain.win.seal(value) else { return false }; safe = locked }
+        out.push("$name=$safe\n")
+    }
+    let fine = true
+    std.sys.Fs.make_dir_all(home()) catch { std.sys.IoError { .. } => { fine = false } }
+    std.sys.Fs.write_atomic("${home()}/settings.txt", std.bytes.of_str(out)) catch { std.sys.IoError { .. } => { fine = false } }
+    fine
+}

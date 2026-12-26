@@ -13,7 +13,7 @@ Say or type what you want, and keep talking. It sees your screen, and it clicks,
 
 ## What it is
 
-**An app, not a library.** You download it, start it and press Ctrl+Shift+Space. There is nothing to program. It does what Skydive does, but you choose the model.
+**An app, not a library.** You install it, choose who thinks for it, and press Ctrl+Shift+Space. There is nothing to program. It does what Skydive does, but you choose the model.
 
 The download has two programs, and they are easy to mix up:
 
@@ -26,11 +26,15 @@ The download has two programs, and they are easy to mix up:
 
 In short: **Blood Rain is the one that works, and Saccade is a pair of fast eyes for it.** You never talk to Saccade. Blood Rain starts it and closes it again.
 
+[![Saccade: 33 ms for a look at the whole screen, where llama.cpp needs 105 ms](docs/saccade-race.webp)](docs/saccade.md)
+
+[**Meet Saccade**](docs/saccade.md): how it looks at a screen in 33 ms, and how to use it in a program of your own.
+
 - **One session that never ends.** "Thicker", "in red" or "much faster" change what it just did.
 - **Any model.** It works with every service that has OpenAI-style tool calls, on the internet or on your PC.
 - **It can wait and repeat.** "When the light turns green, click start" becomes an order. Your computer then runs it on each new picture of the screen.
 - **You stay in charge.** Move the mouse and it stops within 6 ms. It asks each time before it sends, buys, deletes or publishes.
-- **Small.** Both programs together are 6 MB, need only Windows, and are written in [Blood](https://blood-lang.org).
+- **Small.** Both programs together are 8 MB, need only Windows, and are written in [Blood](https://blood-lang.org).
 
 It answers with text and drawings on the screen. It never speaks.
 
@@ -38,22 +42,24 @@ It answers with text and drawings on the screen. It never speaks.
 
 ## Install
 
-1. Download `blood-rain.zip` from the [latest release](https://github.com/leviathofnoesia/blood-rain/releases/latest) and unpack it.
-2. Choose a model that supports tool calls and pictures. In PowerShell, with OpenAI as the example:
+1. Download [`Blood-Rain-Setup.exe`](https://github.com/leviathofnoesia/blood-rain/releases/latest/download/Blood-Rain-Setup.exe) and start it. It is only for you, so it asks for no administrator.
+2. Choose who thinks for you:
+   - **Use Claude Code.** Needs [Claude Code](https://claude.com/product/claude-code) on this PC. Your subscription pays, and no key is needed.
+   - **Continue with ChatGPT.** The same with [Codex](https://openai.com/codex).
+   - **I have an API key**, from OpenAI or any service with OpenAI-style tool calls.
+3. Open the window you want to work in, press **Ctrl+Shift+Space**, and say or type what you want.
 
-   ```powershell
-   setx BLOOD_RAIN_URL "https://api.openai.com/v1"
-   setx BLOOD_RAIN_MODEL "gpt-6-luna"
-   setx BLOOD_RAIN_KEY "your key"
-   ```
+If you are not signed in yet, your browser opens for that. If your NVIDIA card can run the fast model, Blood Rain downloads it at the first start, about 4 GB. You can start without it.
 
-   This needs a key for the API. A subscription, such as Claude Pro or ChatGPT Plus, does not work here. Windows keeps these settings as plain text in your account.
-3. Start `blood-rain.exe`. It waits in the background.
-4. Press **Ctrl+Shift+Space** and type what you want.
+A session uses up your plan like any other work with Claude Code or Codex, and the rules of your plan count here too. Blood Rain only starts the program that you installed. It never reads your login.
 
-With an NVIDIA RTX 30 card or newer, also turn on [the fast model on your own card](#on-your-own-card-with-saccade).
+The programs are not signed yet. If Windows says "Windows protected your PC", choose **More info** and then **Run anyway**. The SHA-256 of each file stands in the release.
 
-The programs are not signed, so Windows may ask before it runs the first time. If Windows says that `VCRUNTIME140.dll` is missing, install Microsoft's [Visual C++ runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe).
+Blood Rain lives next to the clock: click the drop there for the settings, or right-click it to quit. If another app has Ctrl+Shift+Space, it takes the next free keys and tells you which.
+
+To update, press **Check for updates** in the settings, or start a newer setup file. Your settings stay. To remove it, use the list of apps in Windows, which can also delete your settings and the 4 GB model.
+
+If you do not want to install anything, `blood-rain.zip` has the same programs. Unpack it and start `blood-rain.exe`.
 
 ## What it needs
 
@@ -63,23 +69,19 @@ The models do the heavy work, on the internet. A normal PC is enough.
 | --- | --- |
 | Windows | 10 version 2004 or newer, or 11 |
 | Processor | Intel or AMD with AVX2, from about 2013 |
-| Memory | about 155 MB while it waits |
+| Memory | about 155 MB while it waits, and about as much again for Claude Code |
 | Graphics card | any with Direct3D 11 |
-| Disk | 6 MB |
+| Disk | 8 MB |
 | Internet | always, except for models on your own PC |
 
 It works with two models:
 
-- **The thinker** understands you and plans. You always need one. It can also run on your PC, in any server with OpenAI-style tool calls. We did not test that, and such a model needs a lot of memory of its own.
-- **The fast model** finds things and clicks them. It is optional. Without it Blood Rain is slower, and it cannot wait for things that need a description, such as a light that turns green. You choose one of two ways:
+- **The thinker** understands you and plans. You always need one: Claude, ChatGPT, or any server with OpenAI-style tool calls. That server can also run on your PC. We did not test that, and such a model needs a lot of memory of its own.
+- **The fast model** finds things and clicks them. Normally that is d1-2B in Saccade. Without a fast model Blood Rain is slower, and it cannot wait for things that need a description, such as a light that turns green.
 
 ### On your own card, with Saccade
 
-```powershell
-setx BLOOD_RAIN_QUICK_URL "saccade"
-```
-
-Start Blood Rain again. The first time, a window shows how it downloads the model [d1-2B](https://huggingface.co/LiquidAI/d1-2B) of LiquidAI, about 4 GB. That model has a [licence of its own](https://huggingface.co/LiquidAI/d1-2B/blob/main/LICENSE). After that each start takes 10 to 20 seconds, until the model is in the graphics card. The window closes when it is ready.
+This happens by itself if your card can do it. The first start downloads the model [d1-2B](https://huggingface.co/LiquidAI/d1-2B) of LiquidAI, about 4 GB. That model has a [licence of its own](https://huggingface.co/LiquidAI/d1-2B/blob/main/LICENSE). After that each start takes 10 to 20 seconds, until the model is in the graphics card. A switch in the settings turns it off.
 
 You need an NVIDIA RTX 30 card or newer with 3 GB of free graphics memory, up to 650 MB more memory, and 4 GB on the disk. We only tested an RTX 3070 with 8 GB.
 
@@ -87,7 +89,7 @@ No picture for a click or an order then leaves the PC. Only the thinker still ge
 
 ### On the internet, with Jev
 
-[Jev](https://typesafe.ai) works on any PC. It is slower and costs a little.
+[Jev](https://typesafe.ai) works on any PC, instead of Saccade. It is slower and costs a little.
 
 ```powershell
 setx BLOOD_RAIN_QUICK_URL "https://api.typesafe.ai/v1"
@@ -99,7 +101,7 @@ setx BLOOD_RAIN_QUICK_KEY "your key"
 
 | Press | What happens |
 | --- | --- |
-| Ctrl+Shift+Space | Starts a session. With a speech server it listens at once, and a second press opens the box. Without one the box opens. Type and press Enter |
+| Ctrl+Shift+Space, or the keys you chose | Starts a session. With a speech server it listens at once, and a second press opens the box. Without one the box opens. Type and press Enter |
 | Ctrl+T in the box | Opens or mutes the microphone. Without a speech server it opens Windows voice typing, which sends your voice to Microsoft |
 | Move the mouse, or press a key | You take over at once. It goes on after a second of quiet |
 | Tab, or Esc, while it asks | Yes, or no |
@@ -150,18 +152,22 @@ A model can make mistakes, and a page can try to trick it. Do not leave it alone
 
 ## Settings
 
-All settings are environment variables. Start Blood Rain again after you change one. At each start it makes one small paid call, to check that the model can use tools.
+Click the drop next to the clock. There you can change the thinker and its model, the keys, the fast clicks, the voice, and whether it starts with Windows.
+
+Your choices are in `%LOCALAPPDATA%\Blood Rain\settings.txt`. Keys in it are locked with your Windows login, so another person or PC cannot read them. "Check for updates" asks GitHub for the newest version, and only when you press it.
+
+You do not need the environment variables below. They win over the settings. Start Blood Rain again after you change one. Each start asks the thinker one small question, to check that it can use tools.
 
 | Setting | Meaning |
 | --- | --- |
-| `BLOOD_RAIN_URL` | Address of any service with OpenAI-style chat completions, without `/chat/completions` |
-| `BLOOD_RAIN_MODEL` | Model name |
+| `BLOOD_RAIN_URL` | `claude`, `chatgpt`, or the address of any service with OpenAI-style chat completions, without `/chat/completions` |
+| `BLOOD_RAIN_MODEL` | Model name. For `claude` it is `sonnet` if you leave it out, and for `chatgpt` `gpt-6-luna` |
 | `BLOOD_RAIN_KEY` | Key, if the service needs one |
 | `BLOOD_RAIN_EFFORT` | Reasoning effort, if the model has it |
 | `BLOOD_RAIN_TIER` | Service tier, if the service has one. With OpenAI, `priority` answers faster and costs more |
 | `BLOOD_RAIN_HEADER` | One extra header, if the service needs one. `{session}` becomes an id for the run |
 | `BLOOD_RAIN_PICTURES` | `0` for a model that cannot see pictures |
-| `BLOOD_RAIN_QUICK_URL` | Optional. Address of a fast decision model that picks clicks and looks at pictures for orders, without `/systemone`. `saccade` starts the one in the download, and then the next two are not needed |
+| `BLOOD_RAIN_QUICK_URL` | Optional. Address of a fast decision model that picks clicks and looks at pictures for orders, without `/systemone`. `saccade` is the one in the download, which is also used if nothing is set and the card can run it. `none` turns it off |
 | `BLOOD_RAIN_QUICK_MODEL` | Its model name, such as `jev-1.16.0` |
 | `BLOOD_RAIN_QUICK_KEY` | Its key, if it needs one |
 | `SACCADE_HOME` | Optional. Another folder for the model of Saccade. Normally it is `%LOCALAPPDATA%\saccade` |
@@ -171,6 +177,7 @@ All settings are environment variables. Start Blood Rain again after you change 
 
 ## Known limits
 
+- ChatGPT as the thinker is new. The connection was tested, but not yet a whole session.
 - It cannot work in windows that run as administrator.
 - Speech was tested with sound files, not yet with a real microphone.
 - Text in Hindi and other scripts of India is drawn wrong.

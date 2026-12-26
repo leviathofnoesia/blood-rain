@@ -2,13 +2,15 @@
 /// All of it is left out of the pictures that go to the models. Use it on the shell's thread.
 namespace blood_rain.win
 
-@repr(C) @derive(Copy) priv struct Monitor { size: u32, all: Rect, work: Rect, flags: u32 }
+@repr(C) @derive(Copy) struct Monitor { size: u32, all: Rect, work: Rect, flags: u32 }
 
 pub shareable extern service Ui {
     fn create(ex: u32, @ptr class: [u16], @ptr title: [u16], style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, inst: u64, arg: u64) -> u64 = "CreateWindowExW";
     fn destroy(h: u64) -> i32 = "DestroyWindow";
     fn show(h: u64, how: i32) -> i32 = "ShowWindow";
     fn front(h: u64) -> i32 = "SetForegroundWindow";
+    /// The window of this thread that has the keyboard, or would have it if this thread were in front.
+    fn active() -> u64 = "GetActiveWindow";
     fn place(h: u64, after: i64, x: i32, y: i32, w: i32, h2: i32, flags: u32) -> i32 = "SetWindowPos";
     fn style(h: u64, what: i32, v: u64) -> u64 = "SetWindowLongPtrW";
     fn set(h: u64, m: u32, w: u64, l: u64) -> i64 = "SendMessageW";
@@ -23,23 +25,45 @@ pub shareable extern service Ui {
     fn dpi(h: u64) -> u32 = "GetDpiForWindow";
     fn tell(h: u64, @ptr text: [u16], @ptr title: [u16], how: u32) -> i32 = "MessageBoxW";
     fn sharing_terminal(@ptr mut pids: [u32], n: u32) -> u32 = "GetConsoleProcessList";
+    fn browse(h: u64, @ptr how: [u16], @ptr what: [u16], words: u64, folder: u64, show: i32) -> u64 = "ShellExecuteW";
+    fn join_terminal(process: i32) -> i32 = "AttachConsole";
     fn leave_terminal() -> i32 = "FreeConsole";
 }
 
+/// Says a trouble in a box of Windows.
+pub fn complain(text: str) needs { Ui } { let _ = Ui.tell(0, wide(text), wide("Blood Rain"), 0x10) }
+
 /// What the person asked for through the panel or the keyboard.
-pub enum Press { Open, No, Close, Stop, Quit, Send { words: str } }
+pub enum Press { Open, No, Close, Stop, Quit, Settings, Again, Send { words: str } }
 
 @derive(Copy, Eq) priv enum Button { Stop, Send, Talk, Close, Quit }
 
 @derive(Copy) priv struct Spot2 { button: Button, r: Rect }
 
 /// `card` is the approval on show, or 0. `back` is the window that gets the keyboard after typing.
+/// `home` is the window of the drop next to the clock.
 /// `drawn` stays on the screen until it is replaced, erased or stopped.
 pub struct Overlay {
     panel: u64, ink: u64, edit: u64, pill: u64, arrow: Arrow
     live: bool, can_hear: bool, ears: bool, status: str, text: str, until: u64, drawn: Vec<blood_rain.Mark>
-    typing: bool, card: u64, card_at: u64, answer: bool, talk: bool, back: u64
+    typing: bool, home: u64, card: u64, card_at: u64, answer: bool, talk: bool, back: u64
     spots: Vec<Spot2>, corner: Point, seen: str, letters: blood_rain.letters.Letters
+}
+
+/// The keys that start a session: name, modifiers with "no repeat", and code. The first ones that no other app has are used.
+pub const KEYS: [(str, u32, u32); 5] = [("Ctrl+Shift+Space", 0x4006, 32), ("Ctrl+Alt+Space", 0x4003, 32), ("Ctrl+Shift+B", 0x4006, 66), ("Ctrl+Alt+B", 0x4003, 66), ("Ctrl+F12", 0x4002, 123)]
+
+/// The place in `KEYS` of the wanted keys, or else of the first ones that are free. `.None` if other apps have all of them.
+pub fn free_keys(wanted: str) -> Option<u64> needs { Ui } {
+    let order: Vec<u64> = Vec.new()
+    for i in 0..KEYS.len { if KEYS[i].0 == wanted { order.push(i) } }
+    for i in 0..KEYS.len { if KEYS[i].0 != wanted { order.push(i) } }
+    for i in order {
+        if Ui.hotkey(0, 9, KEYS[i].1, KEYS[i].2) == 0 { continue }
+        let _ = Ui.drop_hotkey(0, 9)
+        return .Some(i)
+    }
+    .None
 }
 
 priv const LAYERED: u32 = 0x080800A8
@@ -54,10 +78,9 @@ priv const SOFT: u32 = 0xFFC9C9D1
 priv const RED: u32 = 0xFFFF3B30
 priv const KEY: u32 = 0xFF2A2A30
 
-/// `.None` if the hotkey is taken, which means that Blood Rain is already running.
-/// `fonts` is the folder with the fonts of Windows.
-pub fn Overlay.open(fonts: str) -> Option<Overlay> needs { std.sys.Fs, Win32, Ui } {
-    if Ui.hotkey(0, 1, 0x4006, 32) == 0 { return .None }
+/// `.None` if another app has these keys. `keys` is their place in `KEYS`, and `fonts` the folder with the fonts of Windows.
+pub fn Overlay.open(fonts: str, keys: u64) -> Option<Overlay> needs { std.sys.Fs, Win32, Ui } {
+    if Ui.hotkey(0, 1, KEYS[keys].1, KEYS[keys].2) == 0 { return .None }
     let class = std.sys.utf8_to_utf16_nul("STATIC")
     let name = std.sys.utf8_to_utf16_nul("Blood Rain")
     let ink = Ui.create(LAYERED, class, name, 0x80000000, 0, 0, 1, 1, 0, 0, 0, 0)
@@ -70,11 +93,12 @@ pub fn Overlay.open(fonts: str) -> Option<Overlay> needs { std.sys.Fs, Win32, Ui
     letters.warm()
     .Some(Overlay {
         panel, ink, edit, pill, arrow: Arrow.new(arrow), live: false, can_hear: false, ears: false, status: "", text: "", until: 0, drawn: Vec.new(),
-        typing: false, card: 0, card_at: 0, answer: false, talk: false, back: 0, spots: Vec.new(), corner: Point { x: 0, y: 0 }, seen: "", letters,
+        typing: false, home: 0, card: 0, card_at: 0, answer: false, talk: false, back: 0, spots: Vec.new(), corner: Point { x: 0, y: 0 }, seen: "", letters,
     })
 }
 
-pub fn Overlay.close(o: Overlay) needs { Ui } {
+pub fn Overlay.close(mut o: Overlay) needs { Win32, Ui, Tray } {
+    o.move_out()
     for id in [1i32, 2, 3] { let _ = Ui.drop_hotkey(0, id) }
     for h in [o.edit, o.panel, o.ink, o.pill, o.arrow.window] { let _ = Ui.destroy(h) }
 }
@@ -126,8 +150,22 @@ pub fn Overlay.drop_card(mut o: Overlay) needs { Ui } {
     let _ = Ui.drop_hotkey(0, 3)
 }
 
+/// Remembers the window to work in. If our start window is in front, it goes away, and the window behind it is meant.
+pub fn Overlay.step_aside(mut o: Overlay) needs { Win32, Gdi, Ui } {
+    if o.typing { return }
+    let front = Win32.foreground()
+    o.back = front
+    let (us, them) = (0u32, 0u32)
+    let _ = Win32.process_of(o.panel, mut us)
+    let _ = Win32.process_of(front, mut them)
+    if us != them { return }
+    // One that is minimized is not what the person sees behind it.
+    let behind = [w.id for w in others(front) if Win32.look_of(w.id, -16) & 0x20000000 == 0]
+    let _ = Ui.show(front, 0)
+    if !behind.is_empty() { o.back = behind[0]; let _ = Ui.front(o.back) }
+}
+
 pub fn Overlay.start_typing(mut o: Overlay) needs { Win32, Ui } {
-    if !o.typing { o.back = Win32.foreground() }
     o.typing = true
     let _ = Ui.set_text(o.edit, 12, 0, std.sys.utf8_to_utf16_nul(""))
 }
@@ -141,7 +179,8 @@ pub fn Overlay.stop_typing(mut o: Overlay) needs { Win32, Ui } {
 }
 
 /// Turns one of our window messages into what the person meant.
-pub fn Overlay.read(mut o: Overlay, m: Msg) -> Option<Press> needs { Win32, Ui } {
+pub fn Overlay.read(mut o: Overlay, m: Msg) -> Option<Press> needs { Win32, Ui, Tray } {
+    if o.home != 0 && m.hwnd == o.home { return o.read_home(m) }
     if m.message == 0x312 {
         if m.wparam == 1 { return .Some(if o.typing { .Close } else { .Open }) }
         if o.card == 0 { return .None }
