@@ -3,6 +3,10 @@ namespace blood_rain.app
 
 /// What the desk sends and gets.
 linear struct Wires {
+    minutes: u64, microphone: bool, google: bool
+    stream: std.sync.Channel<blood_rain.win.Sharing>
+    notices: std.sync.Channel<blood_rain.win.Notice>
+    saves: std.sync.Channel<Routines>
     eyes: blood_rain.win.Eyes
     jobs: std.sync.Channel<blood_rain.win.Call>
     questions: std.sync.Channel<blood_rain.win.Glimpse>
@@ -10,8 +14,8 @@ linear struct Wires {
     said: std.sync.Channel<blood_rain.win.Said>
 }
 
-/// `open` is 1 while the ears listen. `wanted` is the request that the thinker should work on, or 0.
-struct Flags { wanted: std.sync.Atomic<u64>, open: std.sync.Atomic<u64> }
+/// `open` is the time listening began, or zero. `wanted` is the request that the thinker should work on, or 0.
+struct Flags { sharing: std.sync.Atomic<u64>, ready: std.sync.Atomic<u64>, wanted: std.sync.Atomic<u64>, open: std.sync.Atomic<u64> }
 
 /// How many threads ask the thinker. After a correction a new call does not wait for the old ones to let go.
 priv const THINKERS: u64 = 3
@@ -21,8 +25,8 @@ fn Wires.warm(w: Wires) { for _ in 0..THINKERS { let _ = w.jobs.send(.Warm) } }
 
 /// Runs the desk with all its threads, and ends the program when it is over.
 fn run(move desk: Desk, m: Models, once: str, parts: std.sync.Channel<blood_rain.win.KitAsk>, pressed: std.sync.Channel<blood_rain.win.Pressed>) -> u8 needs { std.sys.Stdio, Paper, Senses } {
-    let w = Wires { eyes: blood_rain.win.Eyes.new(), jobs: std.sync.Channel.unbounded(), questions: std.sync.Channel.unbounded(), heard: std.sync.Channel.unbounded(), said: std.sync.Channel.unbounded() }
-    let flags = Flags { wanted: std.sync.Atomic.new(0), open: std.sync.Atomic.new(0) }
+    let w = Wires { minutes: m.live.minutes(), microphone: m.live.audio && m.live.mode != 0, google: m.live.mode != 0, stream: std.sync.Channel.unbounded(), notices: std.sync.Channel.unbounded(), saves: std.sync.Channel.unbounded(), eyes: blood_rain.win.Eyes.new(), jobs: std.sync.Channel.unbounded(), questions: std.sync.Channel.unbounded(), heard: std.sync.Channel.unbounded(), said: std.sync.Channel.unbounded() }
+    let flags = Flags { sharing: std.sync.Atomic.new(0), ready: std.sync.Atomic.new(0), wanted: std.sync.Atomic.new(0), open: std.sync.Atomic.new(0) }
     let searches: std.sync.Channel<blood_rain.win.Search> = std.sync.Channel.unbounded()
     let points: std.sync.Channel<blood_rain.win.Pointed> = std.sync.Channel.unbounded()
     let clips: std.sync.Channel<blood_rain.Clip> = std.sync.Channel.unbounded()
@@ -38,28 +42,45 @@ fn run(move desk: Desk, m: Models, once: str, parts: std.sync.Channel<blood_rain
         let questions = w.questions
         let heard = w.heard
         let said = w.said
-        let watching = fork { blood_rain.win.watch(asks, shots, searches, points, finds, home) }
+        let stream = w.stream
+        let notices = w.notices
+        let sharing = fork { blood_rain.win.share(m.thinker, m.live, stream, notices, flags.sharing, flags.ready) }
+        let watching = fork { blood_rain.win.watch_live(asks, shots, searches, points, finds, home, stream, flags.ready, m.live.all) }
         let reading = fork { blood_rain.win.read(shots, seen, home) }
         // A guest lets go of an old question in a few milliseconds, so there one is enough.
         let guest = m.thinker.is_guest()
-        let first = fork { if guest { blood_rain.win.think_with_guest(m.thinker, m.fast, jobs, heard, flags.wanted, home) } else { blood_rain.win.think(m.thinker, m.fast, jobs, heard, flags.wanted, home) } }
-        let second = fork { if !guest { blood_rain.win.think(m.thinker, m.fast, jobs, heard, flags.wanted, home) } }
-        let third = fork { if !guest { blood_rain.win.think(m.thinker, m.fast, jobs, heard, flags.wanted, home) } }
+        let first = fork { if guest { blood_rain.win.think_with_guest(m.thinker, m.fast, notices, jobs, heard, flags.wanted, home) } else { blood_rain.win.think(m.thinker, m.fast, notices, jobs, heard, flags.wanted, home) } }
+        let second = fork { if !guest { blood_rain.win.think(m.thinker, m.fast, notices, jobs, heard, flags.wanted, home) } }
+        let third = fork { if !guest { blood_rain.win.think(m.thinker, m.fast, notices, jobs, heard, flags.wanted, home) } }
         let pointing = fork { blood_rain.win.point(m.fast, searches, points, heard, home) }
         let judging = fork { blood_rain.win.judge(m.fast, questions, heard, home) }
         // A server that listens along needs all sound in order. Else guesses go their own way, so none delays an end.
+        let local = m.ears.url == blood_rain.win.LOCAL_SPEECH
         let along = blood_rain.win.is_along(m.ears)
-        let listening = fork { if along { blood_rain.win.listen(blood_rain.ALONG, clips, clips, said, flags.open, home) } else { blood_rain.win.listen(blood_rain.GUESS, clips, guesses, said, flags.open, home) } }
-        let writing = fork { if along { blood_rain.win.write_along(m.ears, clips, said, home) } else { blood_rain.win.write_down(m.ears, clips, said, home) } }
-        let guessing = fork { if !along { blood_rain.win.write_down(m.ears, guesses, said, home) } }
+        let listening = fork { if along || local { blood_rain.win.listen(if local { 0 } else { blood_rain.ALONG }, clips, clips, said, flags.open, home) } else { blood_rain.win.listen(blood_rain.GUESS, clips, guesses, said, flags.open, home) } }
+        let writing = fork { if local { blood_rain.win.write_local(m.ears, clips, said, home) } else if along { blood_rain.win.write_along(m.ears, clips, said, home) } else { blood_rain.win.write_down(m.ears, clips, said, home) } }
+        let guessing = fork { if !along && !local { blood_rain.win.write_down(m.ears, guesses, said, home) } }
+        let saves = w.saves
+        let saving = fork {
+            loop {
+                let snapshot = saves.recv() catch { std.sync.ChannelClosed { .. } => break }
+                if !snapshot.save() {
+                    let _ = said.send(blood_rain.win.Said { id: 0, text: "", early: false, still: true, trouble: "Memory changes could not be saved." })
+                }
+            }
+        }
         let done = desk.serve(w, flags, once, parts, pressed)
+        if desk.routines.dirty { let _ = w.saves.send(desk.routines.clone()) }
+        std.sync.Channel.close(w.saves)
         desk.shell.close()
+        std.tasks.Task.join_ok(move saving)
         desk.overlay.close()
         // A stopped call can sit in the network for a minute. Nobody should wait for that, so Windows cleans up.
         blood_rain.win.Win32.exit(if done { 0 } else { 1 })
         // Never reached. The compiler wants to see that nothing is left over.
         let _ = std.tasks.Task.join_ok(move reading)
         std.tasks.Task.join_ok(move watching)
+        std.tasks.Task.join_ok(move sharing)
         std.tasks.Task.join_ok(move first)
         std.tasks.Task.join_ok(move second)
         std.tasks.Task.join_ok(move third)
@@ -69,7 +90,10 @@ fn run(move desk: Desk, m: Models, once: str, parts: std.sync.Channel<blood_rain
         std.tasks.Task.join_ok(move writing)
         std.tasks.Task.join_ok(move guessing)
     }
-    let Wires { eyes, jobs, questions, heard, said } = move w
+    let Wires { minutes: _, microphone: _, google: _, stream, notices, saves, eyes, jobs, questions, heard, said } = move w
+    std.sync.Channel.release(move stream)
+    std.sync.Channel.release(move notices)
+    std.sync.Channel.release(move saves)
     blood_rain.win.Eyes.release(move eyes)
     std.sync.Channel.release(move jobs)
     std.sync.Channel.release(move questions)

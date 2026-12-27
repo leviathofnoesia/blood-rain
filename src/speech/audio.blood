@@ -1,0 +1,115 @@
+/// Centered, pre-emphasized 25 ms windows at 16 kHz, one every 10 ms.
+namespace blood_rain.speech
+
+priv fn hz(i: u64) -> f32 {
+    let mel = i.to_f32() * (15.0 + std.f32.ln(8.0) * 27.0 / std.f32.ln(6.4)) / 129.0
+    if mel < 15.0 { mel * 200.0 / 3.0 } else { 1000.0 * std.f32.pow(6.4, (mel - 15.0) / 27.0) }
+}
+
+fn features(pcm: [f32]) -> Vec<f32> {
+    let frames = (pcm.len + 159) / 160
+    let out: Vec<f32> = Vec.filled(frames * 128, 0.0)
+    // Eight adjacent frequencies share one sample. Pad the last group for bin 256.
+    let re: Vec<f32> = Vec.filled(264 * 400, 0.0)
+    let im = re.clone()
+    let cos: Vec<f32> = Vec.filled(512, 0.0)
+    let sin = cos.clone()
+    for i in 0..512u64 {
+        let angle = 6.2831853 * i.to_f32() / 512.0
+        cos[i] = std.f32.cos(angle)
+        sin[i] = std.f32.sin(angle)
+    }
+    let edges: Vec<f32> = Vec.filled(130, 0.0)
+    for i in 0..130u64 { edges[i] = hz(i) }
+    for j in 0..400u64 {
+        let w = 0.5 - 0.5 * std.f32.cos(6.2831853 * j.to_f32() / 399.0)
+        for k in 0..257u64 {
+            let phase = (j * k) % 512
+            re[(k / 8 * 400 + j) * 8 + k % 8] = w * cos[phase]
+            im[(k / 8 * 400 + j) * 8 + k % 8] = w * sin[phase]
+        }
+    }
+    let a: Vec<f32> = Vec.filled(400, 0.0)
+    let power: Vec<f32> = Vec.filled(264, 0.0)
+    for t in 0..frames {
+        for j in 0..400u64 {
+            let i = (t * 160 + j).to_i64() - 200
+            let p = (if i < 0 { -i } else if i >= pcm.len.to_i64() { 2 * pcm.len.to_i64() - 2 - i } else { i }).to_u64()
+            a[j] = pcm[p] - if p > 0 { 0.97 * pcm[p - 1] } else { 0.0 }
+        }
+        for group in 0..33u64 {
+            let r = std.simd.f32x8.splat(0.0)
+            let b = std.simd.f32x8.splat(0.0)
+            for j in 0..400u64 {
+                let sample = std.simd.f32x8.splat(a[j])
+                let at = (group * 400 + j) * 8
+                r = r + sample * std.simd.f32x8.load_slice(re, at)
+                b = b + sample * std.simd.f32x8.load_slice(im, at)
+            }
+            std.simd.f32x8.store_slice(r * r + b * b, mut power, group * 8)
+        }
+        for j in 0..128u64 {
+            let (lo, mid, hi) = (edges[j], edges[j + 1], edges[j + 2])
+            let sum: f32 = 0.0
+            for k in (lo / 31.25).to_u64()..std.num.min(257u64, (hi / 31.25).to_u64() + 1) {
+                let f = k.to_f32() * 31.25
+                if f > lo && f < hi { sum += power[k] * std.num.min((f - lo) / (mid - lo), (hi - f) / (hi - mid)) }
+            }
+            out[t * 128 + j] = std.f32.ln(sum * 2.0 / (hi - lo) + 0.000000059604645)
+        }
+    }
+    for j in 0..128u64 {
+        let (mean, var) = (0.0f32, 0.0f32)
+        for t in 0..frames { mean += out[t * 128 + j] }
+        mean /= frames.to_f32()
+        for t in 0..frames { let d = out[t * 128 + j] - mean; var += d * d }
+        let scale = 1.0 / (std.f32.sqrt(var / (frames - 1).to_f32()) + 0.00001)
+        for t in 0..frames { out[t * 128 + j] = (out[t * 128 + j] - mean) * scale }
+    }
+    out
+}
+
+fn Network.subsample(m: Network, move x: Vec<f32>) -> Vec<f32> needs { std.tasks.Tasks } {
+    let (rows, cols, depth) = (x.len() / 128, 128u64, 1u64)
+    for stage in [0u64, 2, 5] {
+        let name = "enc.pre_encode.conv.$stage"
+        let w = m.values("$name.weight")
+        let b = m.values("$name.bias")
+        let n = (rows + 1) / 2
+        let half_cols = cols / 2
+        let y: Vec<f32> = Vec.filled(n * half_cols * 256, 0.0)
+        // Keep channels adjacent, so one border check covers all 256 filters.
+        let kernel: Vec<f32> = Vec.filled(9 * 256, 0.0)
+        for c in 0..256u64 { for tap in 0..9u64 { kernel[tap * 256 + c] = w[c * 9 + tap] } }
+        for t in 0..n { for f in 0..half_cols {
+            let out = (t * half_cols + f) * 256
+            for lane in 0..32u64 {
+                std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(b, lane * 8), mut y, out + lane * 8)
+            }
+            for i in 0..3u64 { for j in 0..3u64 {
+                let (r, k) = (2 * t + i, 2 * f + j)
+                if r == 0 || r > rows || k == 0 || k > cols { continue }
+                let src = ((r - 1) * cols + k - 1) * depth
+                let tap = (i * 3 + j) * 256
+                for lane in 0..32u64 {
+                    let c = lane * 8
+                    let input = if depth == 1 { std.simd.f32x8.splat(x[src]) } else { std.simd.f32x8.load_slice(x, src + c) }
+                    let value = std.simd.f32x8.load_slice(y, out + c) + std.simd.f32x8.load_slice(kernel, tap + c) * input
+                    std.simd.f32x8.store_slice(value, mut y, out + c)
+                }
+            } }
+        } }
+        x = if stage == 0 { move y } else { m.linear("enc.pre_encode.conv.${stage + 1}", y, n * half_cols) }
+        for i in 0..x.len() { x[i] = std.num.max(x[i], 0.0) }
+        rows = n
+        cols = half_cols
+        depth = 256
+    }
+    let flat = x.clone()
+    for t in 0..rows { for f in 0..16u64 { for c in 0..256u64 {
+        flat[t * 4096 + c * 16 + f] = x[t * 4096 + f * 256 + c]
+    } } }
+    let out = m.linear("enc.pre_encode.out", flat, rows)
+    for i in 0..out.len() { out[i] *= 32.0 }
+    out
+}

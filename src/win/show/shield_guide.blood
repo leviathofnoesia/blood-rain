@@ -1,0 +1,124 @@
+/// The sharing worker accepts only an explicit decision from the last page.
+namespace blood_rain.win
+
+priv enum GuideMsg { Next, Previous, Review, Cancel, Start, Settings, Beat }
+priv struct Guide { step: u64, beat: Beat, entered: u64, host: str, model: str, options: LiveOptions, done: u8 }
+
+pub fn shield_window(theme: u64) -> u8 needs { std.sys.Env, std.sys.Process, Programs, std.Unsafe, Win32, Ui, Tray, Gpu, ui.WindowHost } {
+    let o = LiveOptions {
+        mode: std.num.parse_u64(std.sys.Env.arg(3) ?? "0") ?? 0
+        duration: std.num.parse_u64(std.sys.Env.arg(4) ?? "0") ?? 0
+        all: (std.sys.Env.arg(5) ?? "") == "true"
+        audio: (std.sys.Env.arg(6) ?? "") == "true"
+        key: ""
+    }
+    let s = Guide { step: 0, beat: Beat { theme, ..STILL }, entered: 0, host: std.sys.Env.arg(1) ?? "unavailable", model: std.sys.Env.arg(2) ?? "", options: move o, done: 0 }
+    let r = ui.app.Runner.open<u64, GuideMsg>()
+    defer r.close()
+    r.set_idle_wait_ms(12)
+    let kind = standing(668.0)
+    let dressed = false
+    loop {
+        if s.beat.step() { r.invalidate_all() }
+        let open = r.next(mut s, |s, mut sh| {
+            sh.window_with(1, "Bloody Shield", ui.app.WindowSpec { kind, screen_share_private: true })
+            if !s.beat.off { sh.every("beat", std.time.millis(FRAME_MS), .Beat) }
+        }, |_id, s, mut v| s.draw(mut v), |mut s, move m, mut _c| s.press(move m))
+        if !open || s.done == 1 { return 0 }
+        if s.done == 2 { let _ = start_us("--settings"); return 0 }
+        if s.done == 73 { return 73 }
+        if !dressed { dressed = dress() }
+    }
+}
+
+priv fn Guide.press(mut s: Guide, move m: GuideMsg) needs { Win32 } {
+    let old = s.step
+    match move m {
+        .Next => if s.step < 2 { s.step += 1 }
+        .Previous => if s.step == 0 { s.done = 1 } else { s.step -= 1 }
+        .Cancel => s.done = 1
+        .Settings => s.done = 2
+        .Review => s.step = 2
+        .Start => if s.step == 2 && s.host != "unavailable" && Win32.ticks() >= s.entered + 550 { s.done = 73 }
+        .Beat => {}
+    }
+    if s.step != old { s.beat.since = s.beat.now; s.entered = Win32.ticks() }
+}
+
+priv fn fact(mut v: ui.View<GuideMsg>, key: str, label: str, value: str) {
+    v.row(key, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        v.text_box("label", label, .Fixed(98.0), .Fixed(22.0), v.style(words_style(14.0, false, true)))
+        v.text_box("value", value, .Fill, .Hug, v.style(words_style(14.0, true, false)))
+    }
+}
+
+priv fn Guide.draw(s: Guide, mut v: ui.View<GuideMsg>) {
+    let o = s.options
+    let theme = s.beat.theme
+    let p = palette(theme)
+    let missing = s.host == "unavailable"
+    let audio = if o.audio { "On, including nearby voices" } else { "Off for live sharing" }
+    let area = if o.all { "All monitors" } else { "Active window, follows focus" }
+    let title = if s.step == 0 { "What leaves your PC?" } else if s.step == 1 { "What changes with Live?" } else if missing { "Choose a live model" } else { "Ready to share?" }
+    let detail = if s.step == 0 { "Live is off. Blood Rain tracks changes on this PC and sends context with a request." }
+        else if s.step == 1 { "Live sends up to one frame per second, even while idle. Messages and passwords can be visible." }
+        else if missing { "Choose an HTTPS vision model, ChatGPT or a Gemini Live model with an API key. Sharing stays off." }
+        else { "Click the red shield to stop new uploads. Your provider may keep what it received." }
+    v.col("guide", ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets.xy(28.0, 22.0), style: v.style(ui.Style { bg: paint(p.night) }) }) { mut v =>
+        v.row("header", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.text_box("name", "Bloody Shield", .Fill, .Hug, v.style(words_style(19.0, true, false)))
+            v.text("position", "${s.step + 1} / 3", v.style(words_style(13.0, true, true)))
+            ui.kit.button(mut v, "cancel", "Cancel", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .Cancel)
+        }
+        v.row("progress", ui.Box { gap: 5.0 }) { mut v =>
+            for i in 0..3u64 {
+                v.row("bar$i", ui.Box { w: .Fixed(139.0), h: .Fixed(3.0), style: v.style(ui.Style { bg: paint(if i <= s.step { p.light } else { p.shade }), radius: 1.5 }) }, |mut _v| {})
+            }
+        }
+        v.scroll("inside${s.step}", ui.Box { h: .Fill }) { mut v =>
+            v.col("content", ui.Box { gap: 10.0 }) { mut v =>
+                shield_art(mut v, s.beat, s.step, o)
+                v.text("headline", title, v.style(words_style(25.0, true, false)))
+                v.text_box("detail", detail, .Fill, .Hug, v.style(words_style(15.0, false, false)))
+                let card = switch_group(mut v, theme)
+                card.pad = ui.Insets.all(14.0)
+                card.gap = 7.0
+                v.col("facts", card) { mut v =>
+                    if s.step == 0 {
+                        fact(mut v, "local", "Local notes", "6 changes, erased within 8 seconds")
+                        fact(mut v, "request", "Thinker", "Request, window image, text and titles")
+                        fact(mut v, "fast", "Fast model", "Can also see images if remote")
+                    } else if s.step == 1 {
+                        fact(mut v, "area", "Screen", area)
+                        fact(mut v, "audio", "Microphone", audio)
+                        fact(mut v, "cost", "Usage", if o.mode == 0 { "Up to 60 calls/min on your plan or API" } else { "Google API plus your thinker's usage" })
+                        fact(mut v, "notes", "Live notes", "Up to 3 descriptions for 15 seconds")
+                    } else if missing {
+                        fact(mut v, "path", "Settings", "Bloody Shield / Models & privacy")
+                    } else {
+                        fact(mut v, "model", "Send to", "${s.host}  /  ${s.model}")
+                        fact(mut v, "screen", "Screen", area)
+                        fact(mut v, "mic", "Microphone", audio)
+                        fact(mut v, "limit", "Auto-stop", "${o.minutes()} min   ·   Up to 1 frame/sec")
+                    }
+                }
+                if s.step == 0 {
+                    ui.kit.button(mut v, "review", "Skip to review", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .Review)
+                } else if s.step == 1 {
+                    v.text_box("warning", if o.mode == 0 { "Only share content you trust your provider to see." } else { "Gemini sends descriptions to your thinker. Free-tier data may be used to improve Google products." }, .Fill, .Hug, v.style(words_style(14.0, false, true)))
+                } else if !missing {
+                    v.text_box("billing", if o.mode == 0 { "Passwords may be visible. Uses plan quota or API credit even when idle." } else { "Passwords may be visible. Google API rates apply. Free-tier data may train models. Notes go to your thinker." }, .Fill, .Hug, v.style(words_style(13.0, false, true)))
+                }
+            }
+        }
+        if s.step == 2 && !missing {
+            v.row("review-actions", ui.Box { gap: 10.0 }) { mut v =>
+                big(mut v, theme, "back", "Back", false, .Previous)
+                big(mut v, theme, "edit", "Settings", false, .Settings)
+                big(mut v, theme, "share", "Share ${o.minutes()} min", true, .Start)
+            }
+        } else {
+            actions(mut v, theme, if s.step == 0 { "Stay off" } else { "Back" }, .Previous, if s.step == 0 { "Explore Live" } else if s.step == 1 { "Review" } else { "Open settings" }, if s.step == 2 { .Settings } else { .Next })
+        }
+    }
+}

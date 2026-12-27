@@ -10,11 +10,42 @@ priv fn says_when(words: str) -> bool {
     false
 }
 
+/// A visible, explicitly requested control is an anchor. Matching a shape elsewhere
+/// must never redirect the click when the condition changes.
+priv fn requested_control(words: str, s: Screen) -> str {
+    let low = " ${std.text.lower(words).replace(",", " ").replace(".", " ").replace("!", " ").replace("\"", " ")} "
+    let best = ""
+    for c in s.controls {
+        if c.kind != "button" && c.kind != "menu item" && c.kind != "check box" && c.kind != "tab" { continue }
+        if c.name.len() <= best.len() { continue }
+        let name = std.text.lower(c.name)
+        for verb in ["click", "press", "select", "tap", "choose"] {
+            if low.contains(" $verb $name ") || low.contains(" $verb the $name ") || low.contains(" $verb on $name ") {
+                best = c.name.clone()
+                break
+            }
+        }
+    }
+    best
+}
+
 /// Lets the thinker's line through, or turns it into a reason to try again. A limit on an order that the person did not
 /// ask for is taken away. `typed` is the box we typed in last and the text, since the person's last words.
 pub fn limited(move e: Event, words: str, story: Story, typed: Option<(str, str)>, screen: Option<Screen>) -> Event {
     let .Planned { request, line } = e else { return e }
     if line.op is .Order { order } {
+        if order.task is .Click { .. } && says_when(words) {
+            if screen is .Some(s) {
+                let anchor = requested_control(words, s)
+                if !anchor.is_empty() {
+                    let fixed = line.at is .Named { name } && name == anchor
+                    let visual = order.when is .Sight { .. } || (order.when is .Turns { state } && state.starts_with("This can be seen: "))
+                    if !fixed || visual {
+                        return .Garbled { request, call: "The requested control is already visible. Keep its exact name as target. Wait for the separate condition using text for a written status or becomes_true for a visual state. Do not follow a shape or click immediately." }
+                    }
+                }
+            }
+        }
         if (order.times > 1 && !story.named_number()) || (order.times == 1 && says_each_time(words)) {
             let free = Order { times: 0, ..order.clone() }
             return limited(.Planned { request, line: Line { op: .Order { order: move free }, ..line.clone() } }, words, story, typed, screen)

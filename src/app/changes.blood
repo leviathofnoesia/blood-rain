@@ -1,0 +1,61 @@
+/// A short history of settled changes. No pictures, names, text, or window IDs.
+namespace blood_rain.app
+
+struct Change { at: u64, detail: str }
+struct Changes { events: Vec<Change> }
+
+fn Changes.new() -> Changes { Changes { events: Vec.new() } }
+
+fn Changes.expire(mut c: Changes, now: u64) {
+    while !c.events.is_empty() && now >= c.events[0].at + 8000 {
+        let _ = c.events.remove(0) catch { std.NotFound => return }
+    }
+}
+
+priv fn visible_count(s: blood_rain.Screen) -> u64 {
+    let n = 0u64
+    for item in s.controls { if item.kind != blood_rain.BEHIND { n += 1 } }
+    n
+}
+
+fn Changes.observe(mut c: Changes, a: blood_rain.Screen, b: blood_rain.Screen, now: u64) {
+    if a.window != b.window { c.events.clear(); return }
+    let detail = changed_zones(a.grid, b.grid)
+    if a.focus != b.focus { detail.push(" focus changed.") }
+    let (before, after) = (visible_count(a), visible_count(b))
+    if after > before { detail.push(" More controls visible.") }
+    if after < before { detail.push(" Fewer controls visible.") }
+    if detail.is_empty() { return }
+    c.expire(now)
+    if c.events.len() >= 6 { let _ = c.events.remove(0) catch { std.NotFound => return } }
+    c.events.push(Change { at: now, detail: move detail })
+}
+
+/// Use thirds of the window. A tile marked zero is always moving.
+priv fn changed_zones(a: blood_rain.Grid, b: blood_rain.Grid) -> str {
+    if a.x != b.x || a.y != b.y || a.across != b.across || a.marks.len() != b.marks.len() { return " Window geometry changed." }
+    if b.across == 0 || b.marks.is_empty() { return "" }
+    let rows = (b.marks.len() + b.across - 1) / b.across
+    let hit = Vec.filled(9, false)
+    let n = 0u64
+    for i in 0..b.marks.len() {
+        if b.marks[i] == 0 || a.marks[i] == 0 || b.marks[i] == a.marks[i] { continue }
+        let zone = (i / b.across * 3 / rows) * 3 + (i % b.across * 3 / b.across)
+        if !hit[zone] { hit[zone] = true; n += 1 }
+        if n > 3 { return " Several regions changed." }
+    }
+    if n == 0 { return "" }
+    let names = ["top-left", "top", "top-right", "left", "center", "right", "bottom-left", "bottom", "bottom-right"]
+    let out = " Changed:"
+    for i in 0..9u64 { if hit[i] { out.push(" ${names[i]}") } }
+    out
+}
+
+fn Changes.take(mut c: Changes, now: u64) -> str {
+    c.expire(now)
+    if c.events.is_empty() { return "" }
+    let out = "Recent changes in this window, oldest first. Check the current view before acting."
+    for e in c.events { out.push("\n${(now - e.at) / 1000}s ago:${e.detail}") }
+    c.events.clear()
+    out
+}

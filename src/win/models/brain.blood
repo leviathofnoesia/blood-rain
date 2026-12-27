@@ -1,19 +1,19 @@
 /// Asks the model for lines on threads of its own, and hands each one over as soon as it is written.
 namespace blood_rain.win
 
-/// `story` is what `Story.prompt` made. `picture` is what the model sees. `desk` is a JPEG, or empty.
+/// `story` is what `Story.prompt` made. `picture` is what the model sees.
 /// `question` is for the fast model, which goes first. `first` if the person just said something, and is waiting.
-pub struct Job { request: u64, question: blood_rain.Question, story: str, picture: blood_rain.Picture, desk: Vec<u8>, view: blood_rain.View, counts: bool, first: bool }
+pub struct Job { request: u64, question: blood_rain.Question, story: str, picture: blood_rain.Picture, view: blood_rain.View, counts: bool, first: bool }
 
 /// `Warm` connects ahead of time, because a person who starts to write or speak will ask soon.
 pub enum Call { Warm, Think { job: Job } }
 
 /// `trouble` says in plain words why the model could not answer. Empty when all is well.
-pub struct Heard { event: blood_rain.Event, trouble: str }
+pub struct Heard { event: blood_rain.Event, trouble: str, asked: u64 = 0 }
 
 /// Takes jobs until `jobs` closes. Run a few: after a correction the old call may still be waiting
 /// for the network, and the new one must not wait behind it. `wanted` is the only request that still matters.
-pub fn think(m: Model, fast: Model, jobs: std.sync.Channel<Call>, heard: std.sync.Channel<Heard>, wanted: std.sync.Atomic<u64>, home: u32) needs { std.tasks.Tasks, std.Unsafe, Sockets, Vault } {
+pub fn think(m: Model, fast: Model, notices: std.sync.Channel<Notice>, jobs: std.sync.Channel<Call>, heard: std.sync.Channel<Heard>, wanted: std.sync.Atomic<u64>, home: u32) needs { std.tasks.Tasks, std.Unsafe, Sockets, Vault } {
     let .Some(wire) = Wire.open(m) else { return }
     let quick = Fast.open(fast, PICK_MS)
     quick.warm()
@@ -42,12 +42,12 @@ pub fn think(m: Model, fast: Model, jobs: std.sync.Channel<Call>, heard: std.syn
                 if !picked && wanted.load(.Acquire) == job.request { begun = begin(m, wire, job, heard, wanted, home) }
             }
             if picked || wanted.load(.Acquire) != job.request {
-                if begun is .Ok(x) { if x.0 != 0 { drop_call(x.0) } }
+                if begun is .Ok(x) { if x.0 != 0 { let bill = blank_receipt(); bill.record(notices, job, m.pictures, Reply.new(), x.1); drop_call(x.0) } }
                 continue
             }
         } else { begun = begin(m, wire, job, heard, wanted, home) }
         let end = match move begun {
-            .Ok(x) => answer(m.is_plan(), x.0, x.1, job, heard, wanted, home)
+            .Ok(x) => answer(notices, m.pictures, m.is_plan(), x.0, x.1, job, heard, wanted, home)
             .Err(e) => move e
         }
         let _ = heard.send(move end)
@@ -108,11 +108,12 @@ priv fn begin(m: Model, wire: Wire, job: Job, heard: std.sync.Channel<Heard>, wa
 }
 
 /// Reads the answer and hands over each line as soon as it is complete. `plan` if it comes from a ChatGPT plan.
-priv fn answer(plan: bool, call: u64, status: u32, job: Job, heard: std.sync.Channel<Heard>, wanted: std.sync.Atomic<u64>, home: u32) -> Heard needs { Win32, Http } {
+priv fn answer(notices: std.sync.Channel<Notice>, pictures: bool, plan: bool, call: u64, status: u32, job: Job, heard: std.sync.Channel<Heard>, wanted: std.sync.Atomic<u64>, home: u32) -> Heard needs { Win32, Http } {
     let request = job.request
     defer drop_call(call)
     let raw = std.bytes.Bytes.new()
     let reply = Reply.new()
+    defer { let bill = reply.bill.clone(); bill.record(notices, job, pictures, reply, status) }
     // ChatGPT can still say no after the last call, so there the end of a plan waits for the end of the answer.
     let end: Option<Heard> = .None
     loop {
@@ -155,7 +156,15 @@ pub fn check_tools(m: Model) -> str needs { Http } {
     wire.close()
     let (status, text) = match move got { .Ok(x) => move x, .Err(e) => return "The model server $e." }
     if status == 401 { return "The key was not accepted. Copy it once more, all of it." }
-    if status != 200 { return "The model server refused the action tools ($status). ${complaint(text)}" }
+    if m.url == "https://api.openai.com/v1" {
+        if status == 404 { return "OpenAI could not find this model or your project cannot use it (404). Check the model ID and project access." }
+        if status == 403 { return "OpenAI denied access (403). Check your project permissions and model access." }
+        if status == 429 {
+            if text.contains("insufficient_quota") { return "OpenAI API quota exhausted (429). Check API billing and project limits. ChatGPT plans are billed separately." }
+            return "OpenAI rate limit reached (429). Wait a moment and try again."
+        }
+    }
+    if status != 200 { return "Connection check failed ($status). ${complaint(text)}" }
     let v = std.json.Value.parse(text) catch { std.json.Bad { .. } => return "The model server sent an answer I do not understand during the tool check." }
     if got_tool_call(v) { return "" }
     "The model did not answer the tool check with a tool call. Blood Rain needs a model that supports tool calls."
@@ -183,20 +192,17 @@ fn complaint(text: str) -> str {
 
 fn cut(words: str) -> str { if words.len() > 300 { std.text.from_utf8_lossy(std.bytes.of_str(words)[0..300]) } else { words.clone() } }
 
-const DESK_HELP: str = "The whole desktop, for orientation only. Points always mean the first picture."
-
-/// What the model gets to see, as JPEGs: the window, and perhaps the whole desktop, which needs `DESK_HELP` in front of it.
+/// Only the foreground crop can go to the thinker.
 fn Job.pictures(job: Job, m: Model) -> Vec<Vec<u8>> needs { std.tasks.Tasks, std.Unsafe } {
     if !m.pictures { return [] }
-    let out = [photo(job.picture, LONG_EDGE).0.clone()]
-    if !job.desk.is_empty() { out.push(job.desk.clone()) }
-    out
+    [photo(job.picture, LONG_EDGE).0.clone()]
 }
 
 priv fn body_of(m: Model, job: Job) -> str needs { std.tasks.Tasks, std.Unsafe } {
     let pictures = job.pictures(m)
     if m.is_plan() { return plan_body(m, blood_rain.RULES, job.story, pictures) }
     let out = "{\"model\":${std.json.encode(m.name)},\"stream\":true,"
+    if m.url == "https://api.openai.com/v1" { out.push("\"stream_options\":{\"include_usage\":true},") }
     if !m.effort.is_empty() { out.push("\"reasoning_effort\":${std.json.encode(m.effort)},") }
     if !m.tier.is_empty() { out.push("\"service_tier\":${std.json.encode(m.tier)},") }
     out.push("\"tools\":${blood_rain.tools(m.helped)},\"tool_choice\":\"auto\",")
@@ -204,7 +210,6 @@ priv fn body_of(m: Model, job: Job) -> str needs { std.tasks.Tasks, std.Unsafe }
     if !pictures.is_empty() {
         out.push("[{\"type\":\"text\",\"text\":${std.json.encode(job.story)}}")
         for i in 0..pictures.len() {
-            if i == 1 { out.push(",{\"type\":\"text\",\"text\":${std.json.encode(DESK_HELP)}}") }
             out.push(",{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/jpeg;base64,")
             std.enc.push_base64(mut out, pictures[i], pictures[i].len(), .Standard)
             out.push("\"}}")

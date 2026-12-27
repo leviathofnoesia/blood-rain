@@ -1,0 +1,53 @@
+/// One click-through marker per independent visual order. None owns input.
+namespace blood_rain.win
+
+pub struct Scout { label_id: str, order: u64, window: u64, arrow: Arrow }
+
+pub fn Overlay.track(mut o: Overlay, seeks: Vec<blood_rain.Seek>) needs { Ui } {
+    for s in o.scouts { if s.arrow.window != 0 { let _ = Ui.destroy(s.arrow.window) } }
+    o.scouts.clear()
+    for k in seeks {
+        let count = 0u64
+        for other in seeks { if other.window == k.window { count += 1 } }
+        if count < 2 { continue }
+        o.scouts.push(Scout { label_id: k.label_id.clone(), order: k.order, window: k.window, arrow: Arrow { theme: o.theme, calm: o.calm, ..Arrow.new(0) } })
+    }
+}
+
+/// Show verified positions only. A stale marker disappears even if the order stays active.
+pub fn Overlay.located(mut o: Overlay, order: u64, window: u64, at: blood_rain.Spot) needs { std.sys.Fs, Gdi, Paint, Ui, Win32 } {
+    if window != Win32.ancestor(Win32.foreground(), 2) { return }
+    for i in 0..o.scouts.len() {
+        if o.scouts[i].order != order || o.scouts[i].window != window { continue }
+        if o.scouts[i].arrow.window == 0 {
+            let h = Ui.create(LAYERED, wide("STATIC"), wide("Blood Rain"), 0x80000000, 0, 0, 1, 1, 0, 0, 0, 0)
+            if h == 0 { return }
+            let _ = Ui.unseen(h, 0x11)
+            o.scouts[i].arrow.window = h
+        }
+        o.scouts[i].arrow.go(at, mut o.letters, "${i + 1}")
+        o.scouts[i].arrow.until = Win32.ticks() + 500
+        return
+    }
+}
+
+pub fn Overlay.follow_scouts(mut o: Overlay, paused: bool) -> bool needs { std.sys.Fs, Gdi, Paint, Win32, Ui } {
+    if o.scouts.is_empty() { return false }
+    let front = Win32.ancestor(Win32.foreground(), 2)
+    let moving = false
+    for i in 0..o.scouts.len() {
+        let visible = o.scouts[i].arrow.shown
+        if paused || !o.live || o.scouts[i].window != front { o.scouts[i].arrow.hide() }
+        else if o.scouts[i].arrow.glide() { moving = true }
+        if visible && !o.scouts[i].arrow.shown && !o.scouts[i].label_id.is_empty() {
+            let id = o.scouts[i].label_id.clone()
+            o.erase(id)
+        }
+    }
+    moving
+}
+
+pub fn Overlay.marked(o: Overlay, order: u64) -> bool {
+    for s in o.scouts { if s.order == order && s.arrow.shown { return true } }
+    false
+}

@@ -11,6 +11,7 @@ pub const SAW_MOVE: u64 = 2
 pub const SAW_PRESS: u64 = 3
 pub const SAW_ESC: u64 = 4
 pub const SAW_ESC_UP: u64 = 5
+pub const SAW_LEFT: u64 = 6
 
 @c_fn("blood_rain_hook_mouse")
 fn on_mouse(code: i32, w: u64, l: u64) -> i64 {
@@ -24,7 +25,7 @@ fn on_mouse(code: i32, w: u64, l: u64) -> i64 {
                 let dx = far(std.ffi.Ptr.from_raw<i32>(l).read(), old.x)
                 let dy = far(std.ffi.Ptr.from_raw<i32>(l + 4).read(), old.y)
                 tell(SAW_MOVE, dx + dy)
-            } else if w != 0x202 && w != 0x205 && w != 0x208 && w != 0x20C { tell(SAW_PRESS, 0) }
+            } else if w != 0x202 && w != 0x205 && w != 0x208 && w != 0x20C { tell(if w == 0x201 { SAW_LEFT } else { SAW_PRESS }, 0) }
         }
         Win32.next_hook(0, code, w, l)
     } }

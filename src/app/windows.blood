@@ -8,12 +8,13 @@ priv const VOICE_MODEL: str = "gpt-realtime-whisper"
 bundle Install = { blood_rain.win.Tray, std.sys.Env, std.sys.Fs, std.sys.Process, std.Unsafe, blood_rain.win.Win32, blood_rain.win.Gdi, blood_rain.win.Com, blood_rain.win.Frames, blood_rain.win.Gpu, blood_rain.win.Ui, blood_rain.win.Shelf, blood_rain.win.Programs, ui.WindowHost }
 
 /// The setup program: the picture with its sound over the whole screen, and the window that comes out from behind it.
-fn install(parcel: blood_rain.win.Parcel) -> u8 needs { std.tasks.Tasks, Install } {
+fn install(parcel: blood_rain.win.Parcel) -> u8 needs { std.tasks.Tasks, blood_rain.win.Safe, Install } {
     let leaving = std.sync.Atomic.new(0u64)
+    let theme = Settings.read().theme()
     let wave = parcel.find(blood_rain.win.SOUND)
     let open = false
     scope {
-        let playing = fork { blood_rain.win.play_storm(wave, leaving) }
+        let playing = fork { blood_rain.win.play_storm(wave, theme, leaving) }
         while leaving.load(.Acquire) == 0 { blood_rain.win.Win32.sleep(10) }
         open = blood_rain.win.show_setup(parcel)
         std.tasks.Task.join_ok(move playing)
@@ -25,22 +26,33 @@ fn install(parcel: blood_rain.win.Parcel) -> u8 needs { std.tasks.Tasks, Install
 }
 
 /// Shows the settings, saves them, and lets the Blood Rain that runs start again with them.
-fn change_settings() needs { std.tasks.Tasks, blood_rain.win.Http, blood_rain.win.Safe, Install } {
+fn change_settings() needs { std.sys.Clock, std.tasks.Tasks, blood_rain.win.Http, blood_rain.win.Safe, Install } {
     if !blood_rain.win.is_only_one("settings", 0) { blood_rain.win.complain("The settings are open already."); return }
     let s = Settings.read()
     let own = env("URL").is_empty()
     let url = s.together("URL", own)
     let thinker = if url == "claude" { "Claude Code" } else if url == "chatgpt" { blood_rain.win.CHATGPT } else if url.is_empty() { "none yet" } else { url.clone() }
-    let keys: u64 = 0
-    for i in 0..blood_rain.win.KEYS.len { if blood_rain.win.KEYS[i].0 == s.chosen("HOTKEY") { keys = i } }
-    let old = blood_rain.win.Options { thinker, model: s.together("MODEL", own), keys, quick: s.chosen("QUICK_URL") != "none", ears: !s.chosen("EARS_URL").is_empty(), ears_key: "", startup: blood_rain.win.starts_with_windows() }
-    match blood_rain.win.show_options(old.clone(), !s.chosen("EARS_KEY").is_empty()) {
+    let keys = s.bindings()
+    let source = Models.from_settings(s, own).thinker
+    let choice = s.live_options()
+    let prices = if s.chosen("PRICE_MODEL") == source.name && s.chosen("PRICE_URL") == source.url { s.chosen("PRICES") } else { "" }
+    let old = blood_rain.win.Options { prices: move prices, saved: !choice.key.is_empty(), live: blood_rain.win.LiveOptions { key: "", ..choice.clone() }, theme: s.theme(), thinker, model: s.together("MODEL", own), keys, quick: s.chosen("QUICK_URL") != "none", ears: !s.chosen("EARS_URL").is_empty(), ears_key: "", startup: blood_rain.win.starts_with_windows() }
+    match blood_rain.win.show_options(source, own, env("HOTKEY").is_empty(), old.clone(), !s.chosen("EARS_KEY").is_empty()) {
         .Nothing => return
         // The old one stays until a new one works.
         .OtherThinker => s.set("CHOOSE", "1")
         .Save { options: o } => {
-            s.set("MODEL", o.model)
-            s.set("HOTKEY", blood_rain.win.KEYS[o.keys].0)
+            s.set("PRICE_URL", if o.prices.is_empty() { "" } else { source.url.clone() })
+            s.set("PRICE_MODEL", if o.prices.is_empty() { "" } else { o.model.clone() })
+            s.set("PRICES", o.prices)
+            s.set("OBSERVER", o.live.name())
+            s.set("SHARE_MINUTES", "${o.live.minutes()}")
+            s.set("SHARE_ALL", if o.live.all { "1" } else { "0" })
+            s.set("SHARE_MIC", if o.live.audio && o.live.mode != 0 { "1" } else { "0" })
+            if !o.live.key.is_empty() || !o.saved { s.set("GEMINI_KEY", o.live.key) }
+            s.set("THEME", blood_rain.win.THEMES[o.theme])
+            if own { s.set("MODEL", o.model) }
+            for i in 0..8u64 { if i != 0 || env("HOTKEY").is_empty() { s.set(blood_rain.win.FIELDS[i], o.keys[i].label) } }
             s.set("QUICK_URL", if o.quick { "" } else { "none" })
             // Another server for speech, which somebody wrote into the file by hand, stays. But a new key is one of OpenAI.
             // And once it is turned off, its key goes too, so it can never reach OpenAI.
@@ -58,11 +70,11 @@ fn change_settings() needs { std.tasks.Tasks, blood_rain.win.Http, blood_rain.wi
 fn show_tour() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.Unsafe, blood_rain.win.Safe, blood_rain.win.Shelf, blood_rain.win.Programs, blood_rain.win.Win32, blood_rain.win.Gpu, blood_rain.win.Ui, blood_rain.win.Tray, ui.WindowHost } {
     if !blood_rain.win.is_only_one("tour", 0) { return }
     let s = Settings.read()
-    let keys = s.chosen("HOTKEY")
+    let keys = s.get("HOTKEY")
     let pages: std.sync.Channel<blood_rain.win.Page> = std.sync.Channel.unbounded()
     let answers: std.sync.Channel<blood_rain.win.Choice> = std.sync.Channel.unbounded()
-    let _ = pages.send(.Ready { note: "", keys: if keys.is_empty() { blood_rain.win.KEYS[0].0 } else { keys }, ears: !s.chosen("EARS_URL").is_empty(), fresh: true })
-    let _ = blood_rain.win.show_welcome(false, pages, answers)
+    let _ = pages.send(.Ready { note: "", keys: if keys.is_empty() { blood_rain.win.KEYS[0].0 } else { keys }, ears: !s.get("EARS_URL").is_empty() || !blood_rain.win.local_speech().url.is_empty(), fresh: true })
+    let _ = blood_rain.win.show_welcome(false, s.theme(), pages, answers)
     while answers.try_recv() is .Ok(a) { if a is .Settings { let _ = blood_rain.win.start_us("--settings") } }
     std.sync.Channel.release(move pages)
     std.sync.Channel.release(move answers)

@@ -3,8 +3,6 @@ namespace blood_rain.win
 
 /// Big enough to read small text, and small enough that common models do not shrink it again.
 pub const LONG_EDGE: u64 = 1424
-/// Enough to see which windows are where.
-pub const DESK_EDGE: u64 = 1000
 
 /// How a picture maps to the photo that is made of it.
 pub fn view_of(p: blood_rain.Picture, edge: u64) -> blood_rain.View {

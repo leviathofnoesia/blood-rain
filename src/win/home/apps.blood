@@ -1,0 +1,96 @@
+/// Resolve only a complete, direct request. No model output or screen text becomes a command.
+namespace blood_rain.win
+
+pub struct AppLink { name: str, path: str }
+
+pub fn app_name(words: str) -> str {
+    let text = command_text(words)
+    for verb in ["open ", "launch ", "start ", "switch to "] {
+        if text.starts_with(verb) {
+            let name = std.text.trim(text[verb.len()..text.len()])
+            if name.starts_with("uninstall") || name.contains("\\") || name.contains("/") || name.contains(":") { return "" }
+            return name
+        }
+    }
+    ""
+}
+
+pub fn minimize_name(words: str) -> str {
+    let text = command_text(words)
+    for verb in ["minimize ", "minimise "] {
+        if text.starts_with(verb) { return std.text.trim(text[verb.len()..text.len()]) }
+    }
+    ""
+}
+
+priv fn command_text(words: str) -> str {
+    let text = std.text.lower(std.text.trim(words))
+    if text.starts_with("please ") { text = "${text[7..text.len()]}" }
+    if text.ends_with(".") { text = "${text[0..text.len() - 1]}" }
+    text
+}
+
+/// Snapshot the Start menu before installing the input hooks.
+pub fn app_links() -> Vec<AppLink> needs { std.sys.Env, std.sys.Fs, std.Unsafe, Com } {
+    let links: Vec<AppLink> = Vec.new()
+    installed(mut links)
+    for key in ["APPDATA", "ProgramData"] {
+        let root = std.sys.Env.var(key) ?? ""
+        if !root.is_empty() { read_links("$root\\Microsoft\\Windows\\Start Menu\\Programs", 0, mut links) }
+    }
+    links
+}
+
+priv fn read_links(folder: str, depth: u64, mut links: Vec<AppLink>) needs { std.sys.Fs } {
+    let files = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return }
+    for f in files {
+        let name = std.text.lower(f.name)
+        if f.kind == .File && name.ends_with(".lnk") && name.len() > 4 {
+            links.push(AppLink { name: "${name[0..name.len() - 4]}", path: "$folder\\${f.name}" })
+        }
+    }
+    if depth == 0 { for f in files { if f.kind == .Dir { read_links("$folder\\${f.name}", 1, mut links) } } }
+}
+
+pub fn belongs_to(h: u64, app: str) -> bool needs { Win32 } {
+    let pid: u32 = 0
+    let _ = Win32.process_of(h, mut pid)
+    pid != 0 && std.text.lower(program_path(pid)).ends_with("\\$app.exe")
+}
+
+/// Windows lists packaged apps and desktop shortcuts together in FOLDERID_AppsFolder.
+fn installed(mut links: Vec<AppLink>) needs { std.Unsafe, Com } {
+    let init = Com.init(0, 0)
+    defer { if init >= 0 { Com.uninit() } }
+    let apps = Guid { a: 0x1E87508D, b: 0x89C2, c: 0x42F0, d: 0x58CA500F5A647E8A }
+    let item = Guid { a: 0x43826D1E, b: 0xE718, c: 0x42EE, d: 0xFE7BC361E2A155BC }
+    let enumerate = Guid { a: 0x94F60519, b: 0x2850, c: 0x4924, d: 0x398086845ED15AAA }
+    let items = Guid { a: 0x70629033, b: 0xE363, c: 0x4A28, d: 0xD7E60680B70D67A5 }
+    let (folder, list) = (0u64, 0u64)
+    if Com.folder(apps, 0, 0, item, mut folder) < 0 { return }
+    defer release(folder)
+    if Com.children(method(folder, 3), folder, 0, enumerate, items, mut list) < 0 { return }
+    defer release(list)
+    loop {
+        let child = 0u64
+        if Com.next_item(method(list, 3), list, 1, mut child, 0) != 0 { break }
+        let name = std.text.lower(display_name(child, 0))
+        let id = display_name(child, 0x80018001)
+        release(child)
+        if name.is_empty() || id.is_empty() || name.starts_with("uninstall") { continue }
+        links.push(AppLink { name, path: "shell:AppsFolder\\$id" })
+    }
+}
+
+priv fn display_name(item: u64, how: u32) -> str needs { std.Unsafe, Com } {
+    let p = 0u64
+    if Com.item_name(method(item, 5), item, how, mut p) < 0 || p == 0 { return "" }
+    defer Com.free_item(p)
+    let units: Vec<u16> = []
+    for i in 0..1024u64 {
+        let unit = std.ffi.Ptr.from_raw<u16>(p + i * 2).read()
+        if unit == 0 { return text(units) }
+        units.push(unit)
+    }
+    ""
+}

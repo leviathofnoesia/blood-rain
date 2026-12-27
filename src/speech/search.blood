@@ -1,0 +1,75 @@
+/// Offline prefix search. A blank consumes a frame. Other tokens extend the same frame.
+namespace blood_rain.speech
+
+priv const WIDTH: u64 = 3
+priv struct Pathway { ids: Vec<u64>, score: f32, state: State, pred: Vec<f32> }
+
+priv fn strongest(paths: [Pathway]) -> u64 {
+    let best: u64 = 0
+    for i in 1..paths.len { if paths[i].score > paths[best].score { best = i } }
+    best
+}
+
+priv fn offer(mut paths: Vec<Pathway>, next: Pathway) {
+    for i in 0..paths.len() {
+        if paths[i].ids == next.ids {
+            let high = std.num.max(paths[i].score, next.score)
+            let low = std.num.min(paths[i].score, next.score)
+            paths[i].score = high + std.f32.ln(1.0 + std.f32.exp(low - high))
+            return
+        }
+    }
+    paths.push(next.clone())
+}
+
+priv fn prune(mut paths: Vec<Pathway>) {
+    if paths.len() <= WIDTH { return }
+    let worst: u64 = 0
+    for i in 1..paths.len() { if paths[i].score < paths[worst].score { worst = i } }
+    let _ = paths.remove(worst) catch { std.NotFound => return }
+}
+
+fn Network.search(m: Network, encoded: [f32]) -> str needs { std.tasks.Tasks } {
+    let initial = State { h: Vec.filled(1280, 0.0), c: Vec.filled(1280, 0.0) }
+    let first = m.predict(1024, mut initial)
+    let beam: Vec<Pathway> = [Pathway { ids: [], score: 0.0, state: move initial, pred: move first }]
+    let x: Vec<f32> = Vec.filled(640, 0.0)
+    let bias = m.values("joint.out.bias")
+    for t in 0..encoded.len / 640 {
+        let active = beam.clone()
+        let done: Vec<Pathway> = Vec.new()
+        for _ in 0..10 * WIDTH {
+            if active.is_empty() { break }
+            let best = strongest(active)
+            let p = active.remove(best) catch { std.NotFound => break }
+            if done.len() == WIDTH {
+                let beaten = true
+                for q in done { if q.score < p.score { beaten = false } }
+                if beaten { break }
+            }
+            if p.pred.is_empty() { p.pred = m.predict(p.ids[p.ids.len() - 1], mut p.state) }
+            for j in 0..640u64 { x[j] = std.num.max(0.0, encoded[t * 640 + j] + p.pred[j]) }
+            let scores = m.recurrent(5, x, bias)
+            let high = scores[0]
+            for s in scores.view_of()[0..1025] { high = std.num.max(high, s) }
+            let total: f32 = 0.0
+            for s in scores.view_of()[0..1025] { total += std.f32.exp(s - high) }
+            let offset = p.score - high - std.f32.ln(total)
+            p.score = offset + scores[1024]
+            offer(mut done, p)
+            prune(mut done)
+            for _ in 0..WIDTH {
+                let token: u64 = 0
+                for i in 1..1024u64 { if scores[i] > scores[token] { token = i } }
+                let ids = p.ids.clone()
+                ids.push(token)
+                offer(mut active, Pathway { ids: move ids, score: offset + scores[token], state: p.state.clone(), pred: [] })
+                scores[token] = -1.0e30
+            }
+        }
+        beam = move done
+    }
+    let text = ""
+    for token in beam[strongest(beam)].ids { text.push(m.tokens[token]) }
+    std.text.trim(text.replace("\u{2581}", " "))
+}

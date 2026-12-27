@@ -5,6 +5,12 @@ namespace blood_rain.win
 @repr(C) @derive(Copy) struct Monitor { size: u32, all: Rect, work: Rect, flags: u32 }
 
 pub shareable extern service Ui {
+    @c_symbol("blood_rain_frame") fn frame() -> std.ffi.CFn<u64>;
+    fn attach(h: u64, proc: u64, id: u64, data: u64) -> i32 = "SetWindowSubclass";
+    fn next_frame(h: u64, msg: u32, w: u64, l: u64) -> i64 = "DefSubclassProc";
+    fn client(h: u64, mut r: Rect) -> i32 = "GetClientRect";
+    fn relative(h: u64, mut p: Point) -> i32 = "ScreenToClient";
+    fn zoomed(h: u64) -> i32 = "IsZoomed";
     fn create(ex: u32, @ptr class: [u16], @ptr title: [u16], style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, inst: u64, arg: u64) -> u64 = "CreateWindowExW";
     fn destroy(h: u64) -> i32 = "DestroyWindow";
     fn show(h: u64, how: i32) -> i32 = "ShowWindow";
@@ -34,9 +40,9 @@ pub shareable extern service Ui {
 pub fn complain(text: str) needs { Ui } { let _ = Ui.tell(0, wide(text), wide("Blood Rain"), 0x10) }
 
 /// What the person asked for through the panel or the keyboard.
-pub enum Press { Open, No, Close, Stop, Quit, Settings, Tour, Again, Send { words: str } }
+pub enum Press { Room, Shield, Open, No, Close, Stop, Quit, Settings, Again, Send { words: str } }
 
-@derive(Copy, Eq) priv enum Button { Stop, Send, Talk, Close, Quit, Usage }
+@derive(Copy, Eq) priv enum Button { Shield, Stop, Send, Talk, Close, Quit, Usage }
 
 @derive(Copy) priv struct Spot2 { button: Button, r: Rect }
 
@@ -45,28 +51,15 @@ pub enum Press { Open, No, Close, Stop, Quit, Settings, Tour, Again, Send { word
 /// `calm` if the person wants no animations. `step` counts the beats of the drop in the panel.
 /// `drawn` stays on the screen until it is replaced, erased or stopped.
 pub struct Overlay {
-    panel: u64, ink: u64, edit: u64, pill: u64, arrow: Arrow
-    live: bool, can_hear: bool, ears: bool, status: str, text: str, until: u64, drawn: Vec<blood_rain.Mark>
-    typing: bool, home: u64, card: u64, card_at: u64, answer: bool, talk: bool, back: u64
+    scouts: Vec<Scout>, field_hint: u64, field_until: u64, panel: u64, ink: u64, edit: u64, pill: u64, arrow: Arrow
+    meter: Meter, sharing: u64, live_mic: bool, live: bool, can_hear: bool, ears: bool, status: str, text: str, until: u64, drawn: Vec<blood_rain.Mark>
+    theme: u64, bindings: Vec<Shortcut>, stop_bound: bool, typing: bool, home: u64, card: u64, card_at: u64, answer: bool, talk: bool, back: u64
     spots: Vec<Spot2>, corner: Point, seen: str, letters: blood_rain.letters.Letters
     calm: bool, look: Option<Look>, step: u64
 }
 
 /// The keys that start a session: name, modifiers with "no repeat", and code. The first ones that no other app has are used.
 pub const KEYS: [(str, u32, u32); 5] = [("Ctrl+Shift+Space", 0x4006, 32), ("Ctrl+Alt+Space", 0x4003, 32), ("Ctrl+Shift+B", 0x4006, 66), ("Ctrl+Alt+B", 0x4003, 66), ("Ctrl+F12", 0x4002, 123)]
-
-/// The place in `KEYS` of the wanted keys, or else of the first ones that are free. `.None` if other apps have all of them.
-pub fn free_keys(wanted: str) -> Option<u64> needs { Ui } {
-    let order: Vec<u64> = Vec.new()
-    for i in 0..KEYS.len { if KEYS[i].0 == wanted { order.push(i) } }
-    for i in 0..KEYS.len { if KEYS[i].0 != wanted { order.push(i) } }
-    for i in order {
-        if Ui.hotkey(0, 9, KEYS[i].1, KEYS[i].2) == 0 { continue }
-        let _ = Ui.drop_hotkey(0, 9)
-        return .Some(i)
-    }
-    .None
-}
 
 priv const LAYERED: u32 = 0x080800A8
 priv const READ_MS: u64 = 5000
@@ -80,9 +73,9 @@ priv const SOFT: u32 = 0xFFC9C9D1
 priv const RED: u32 = 0xFFFF3B30
 priv const KEY: u32 = 0xFF2A2A30
 
-/// `.None` if another app has these keys. `keys` is their place in `KEYS`, and `fonts` the folder with the fonts of Windows.
-pub fn Overlay.open(fonts: str, keys: u64) -> Option<Overlay> needs { std.sys.Fs, Win32, Gpu, Ui } {
-    if Ui.hotkey(0, 1, KEYS[keys].1, KEYS[keys].2) == 0 { return .None }
+/// `.None` if another app has these keys. `fonts` is the folder with the fonts of Windows.
+pub fn Overlay.open(fonts: str, keys: Shortcut) -> Option<Overlay> needs { std.sys.Fs, Win32, Gpu, Ui } {
+    if Ui.hotkey(0, 1, keys.mods, keys.code) == 0 { return .None }
     let class = std.sys.utf8_to_utf16_nul("STATIC")
     let name = std.sys.utf8_to_utf16_nul("Blood Rain")
     let ink = Ui.create(LAYERED, class, name, 0x80000000, 0, 0, 1, 1, 0, 0, 0, 0)
@@ -90,20 +83,22 @@ pub fn Overlay.open(fonts: str, keys: u64) -> Option<Overlay> needs { std.sys.Fs
     let edit = Ui.create(0x88, std.sys.utf8_to_utf16_nul("EDIT"), std.sys.utf8_to_utf16_nul(""), 0x80000080, 0, 0, 1, 1, panel, 0, 0, 0)
     let pill = Ui.create(LAYERED, class, name, 0x80000000, 0, 0, 1, 1, 0, 0, 0, 0)
     let arrow = Ui.create(LAYERED, class, name, 0x80000000, 0, 0, 1, 1, 0, 0, 0, 0)
-    for h in [ink, panel, edit, pill, arrow] { let _ = Ui.unseen(h, 0x11) }
+    let field_hint = Ui.create(LAYERED, class, name, 0x80000000, 0, 0, 1, 1, 0, 0, 0, 0)
+    for h in [ink, panel, edit, pill, arrow, field_hint] { let _ = Ui.unseen(h, 0x11) }
     let letters = blood_rain.letters.Letters.new(fonts)
     letters.warm()
     .Some(Overlay {
-        panel, ink, edit, pill, arrow: Arrow.new(arrow), live: false, can_hear: false, ears: false, status: "", text: "", until: 0, drawn: Vec.new(),
-        typing: false, home: 0, card: 0, card_at: 0, answer: false, talk: false, back: 0, spots: Vec.new(), corner: Point { x: 0, y: 0 }, seen: "", letters,
+        scouts: [], field_hint, field_until: 0, panel, ink, edit, pill, arrow: Arrow.new(arrow), meter: Meter.new(), sharing: 0, live_mic: false, live: false, can_hear: false, ears: false, status: "", text: "", until: 0, drawn: Vec.new(),
+        theme: 0, bindings: Vec.new(), stop_bound: false, typing: false, home: 0, card: 0, card_at: 0, answer: false, talk: false, back: 0, spots: Vec.new(), corner: Point { x: 0, y: 0 }, seen: "", letters,
         calm: wants_calm(), look: .None, step: 0,
     })
 }
 
 pub fn Overlay.close(mut o: Overlay) needs { Win32, Ui, Tray } {
     o.move_out()
-    for id in [1i32, 2, 3] { let _ = Ui.drop_hotkey(0, id) }
-    for h in [o.edit, o.panel, o.ink, o.pill, o.arrow.window] { let _ = Ui.destroy(h) }
+    for id in [1i32, 2, 3, 4] { let _ = Ui.drop_hotkey(0, id) }
+    o.track([])
+    for h in [o.edit, o.panel, o.ink, o.pill, o.arrow.window, o.field_hint] { let _ = Ui.destroy(h) }
 }
 
 /// One short line about what is going on.
@@ -119,7 +114,10 @@ pub fn Overlay.say(mut o: Overlay, text: str) needs { Win32 } {
 /// Puts a drawing on the screen, in the place of the one with the same id.
 pub fn Overlay.draw_mark(mut o: Overlay, move mark: blood_rain.Mark) needs { std.sys.Fs, Win32, Gdi, Paint, Ui } {
     let keep: Vec<blood_rain.Mark> = Vec.new()
-    for m in o.drawn { if m.id != mark.id { keep.push(m.clone()) } }
+    for m in o.drawn {
+        if m.id != mark.id { keep.push(m.clone()); continue }
+        if m.shape == "text" && mark.shape == "text" && m.text == mark.text && m.size == mark.size && m.colour == mark.colour && m.points.len() == 1 && mark.points.len() == 1 && m.points[0] == mark.points[0] { return }
+    }
     keep.push(move mark)
     o.drawn = move keep
     o.draw_marks()
@@ -138,10 +136,14 @@ pub fn Overlay.ask(mut o: Overlay, card: u64, what: str, at: blood_rain.Spot) ne
     o.card = card
     o.card_at = Win32.ticks()
     o.answer = false
-    o.arrow.go(at)
-    o.show_pill(what, at)
-    let _ = Ui.hotkey(0, 2, 0x4000, 9)
-    let _ = Ui.hotkey(0, 3, 0x4000, 27)
+    o.arrow.hide()
+    o.arrow.typing = false
+    o.arrow.go(at, mut o.letters, "")
+    let yes = Ui.hotkey(0, 2, o.bindings[5].mods, o.bindings[5].code) != 0
+    let no = Ui.hotkey(0, 3, o.bindings[6].mods, o.bindings[6].code) != 0
+    let accept = if yes { o.bindings[5].label.clone() } else { "Unavailable" }
+    let decline = if no { o.bindings[6].label.clone() } else { "Unavailable" }
+    o.show_pill(what, at, accept, decline)
 }
 
 pub fn Overlay.drop_card(mut o: Overlay) needs { Ui } {
@@ -186,16 +188,18 @@ pub fn Overlay.read(mut o: Overlay, m: Msg) -> Option<Press> needs { Win32, Ui, 
     if o.home != 0 && m.hwnd == o.home { return o.read_home(m) }
     if m.message == 0x312 {
         if m.wparam == 1 { return .Some(if o.typing { .Close } else { .Open }) }
+        if m.wparam == 4 { return if o.live { .Some(.Stop) } else { .None } }
         if o.card == 0 { return .None }
         if m.wparam == 3 { return .Some(.No) }
+        if m.wparam != 2 { return .None }
         if m.time.to_u64() >= (o.card_at + CARD_GUARD_MS) & 0xFFFFFFFF { o.answer = true }
         return .None
     }
-    if m.message == 0x100 {
-        if m.wparam == 13 { return .Some(o.words()) }
-        if m.wparam == 27 { return .Some(.Close) }
-        if m.wparam == 84 { o.talk = true }
-        if m.wparam == 81 { return .Some(.Quit) }
+    if m.message == 0x8009 {
+        if m.wparam == 2 { return .Some(o.words()) }
+        if m.wparam == 3 { return .Some(.Close) }
+        if m.wparam == 1 { o.talk = true }
+        if m.wparam == 4 { return .Some(.Quit) }
         return .None
     }
     let at = Point { x: 0, y: 0 }
@@ -204,6 +208,7 @@ pub fn Overlay.read(mut o: Overlay, m: Msg) -> Option<Press> needs { Win32, Ui, 
         let (x, y) = (at.x - o.corner.x, at.y - o.corner.y)
         if x < s.r.left || x >= s.r.right || y < s.r.top || y >= s.r.bottom { continue }
         return match s.button {
+            .Shield => .Some(.Shield)
             .Stop => .Some(.Stop)
             .Send => .Some(o.words())
             .Talk => { o.talk = true; .None }
@@ -217,14 +222,14 @@ pub fn Overlay.read(mut o: Overlay, m: Msg) -> Option<Press> needs { Win32, Ui, 
 
 /// True once, when the keys that said yes are up again. While they are held our input would mix with them.
 pub fn Overlay.answered(mut o: Overlay) -> bool needs { Win32 } {
-    if !o.answer || Win32.key_state(9) < 0 { return false }
+    if !o.answer || o.bindings[5].held() { return false }
     o.answer = false
     true
 }
 
 /// The same for the keys that ask to talk.
 pub fn Overlay.wants_to_talk(mut o: Overlay) -> bool needs { Win32 } {
-    if !o.talk || Win32.key_state(17) < 0 || Win32.key_state(84) < 0 { return false }
+    if !o.talk || o.bindings[1].held() { return false }
     o.talk = false
     o.typing
 }

@@ -113,3 +113,18 @@ pub fn Picture.restore(mut p: Picture, part: Picture) {
     let (x, y) = ((part.x - p.x).to_u64(), (part.y - p.y).to_u64())
     for i in 0..part.h { let _ = std.slice.copy_from(mut p.pixels.slice_mut((y + i) * p.w + x, (y + i) * p.w + x + part.w), part.pixels.view_of()[i * part.w..(i + 1) * part.w]) }
 }
+
+/// Exact pixels including the outline. Only label orders may reuse this evidence.
+pub fn Picture.same_label(p: Picture, desk: Picture, thing: Patch) -> bool {
+    let box = p.about(thing)
+    if box.w < 8 || box.h < 8 || box.w * box.h > 160000 { return false }
+    let x = p.x + box.x.to_i32() - desk.x
+    let y = p.y + box.y.to_i32() - desk.y
+    if x < 0 || y < 0 || x.to_u64() + box.w > desk.w || y.to_u64() + box.h > desk.h { return false }
+    for row in 0..box.h {
+        let a = (box.y + row) * p.w + box.x
+        let b = (y.to_u64() + row) * desk.w + x.to_u64()
+        for col in 0..box.w { if p.pixels[a + col] != desk.pixels[b + col] { return false } }
+    }
+    true
+}

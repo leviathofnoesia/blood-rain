@@ -1,0 +1,116 @@
+namespace blood_rain.speech
+
+fn sigmoid(x: f32) -> f32 { 1.0 / (1.0 + std.f32.exp(-x)) }
+
+priv fn Network.norm(m: Network, name: str, x: [f32]) -> Vec<f32> {
+    let w = m.values("$name.weight")
+    let b = m.values("$name.bias")
+    let out: Vec<f32> = Vec.filled(x.len, 0.0)
+    for t in 0..x.len / 1024 {
+        let (mean, var) = (0.0f32, 0.0f32)
+        let row = x[t * 1024..(t + 1) * 1024]
+        for v in row { mean += v }
+        mean /= 1024.0
+        for v in row { var += (v - mean) * (v - mean) }
+        let scale = 1.0 / std.f32.sqrt(var / 1024.0 + 0.00001)
+        for i in 0..1024u64 { out[t * 1024 + i] = (row[i] - mean) * scale * w[i] + b[i] }
+    }
+    out
+}
+
+priv fn Network.ff(m: Network, name: str, n: u64, mut x: [f32]) needs { std.tasks.Tasks } {
+    let input = m.norm(name.replace(".ff", ".norm_ff"), x)
+    let h = m.linear("$name.linear1", input, n)
+    for i in 0..h.len() { h[i] *= sigmoid(h[i]) }
+    let y = m.linear("$name.linear2", h, n)
+    for i in 0..x.len { x[i] += 0.5 * y[i] }
+}
+
+priv fn Network.convolve(m: Network, block: str, n: u64, mut x: [f32]) needs { std.tasks.Tasks } {
+    let name = "$block.conv"
+    let h = m.linear("$name.pointwise1", m.norm("$block.norm_conv", x), n)
+    let z: Vec<f32> = Vec.filled(n * 1024, 0.0)
+    for t in 0..n { for j in 0..1024u64 { z[t * 1024 + j] = h[t * 2048 + j] * sigmoid(h[t * 2048 + j + 1024]) } }
+    let w = m.values("$name.depthwise.weight")
+    let b = m.values("$name.depthwise.bias")
+    let mean = m.values("$name.bn.running_mean")
+    let var = m.values("$name.bn.running_var")
+    let gain = m.values("$name.bn.weight")
+    let plus = m.values("$name.bn.bias")
+    let a = z.clone()
+    for t in 0..n { for j in 0..1024u64 {
+        let v = b[j]
+        for k in 0..9u64 { if t + k >= 4 && t + k < n + 4 { v += z[(t + k - 4) * 1024 + j] * w[j * 9 + k] } }
+        v = (v - mean[j]) * gain[j] / std.f32.sqrt(var[j] + 0.00001) + plus[j]
+        a[t * 1024 + j] = v * sigmoid(v)
+    } }
+    let y = m.linear("$name.pointwise2", a, n)
+    for i in 0..x.len { x[i] += y[i] }
+}
+
+priv fn positions(n: u64) -> Vec<f32> {
+    let p: Vec<f32> = Vec.filled((2 * n - 1) * 1024, 0.0)
+    for j in 0..512u64 {
+        let f = std.f32.pow(10000.0, -j.to_f32() / 512.0)
+        for t in 0..2 * n - 1 {
+            let angle = (n.to_f32() - 1.0 - t.to_f32()) * f
+            p[t * 1024 + 2 * j] = std.f32.sin(angle)
+            p[t * 1024 + 2 * j + 1] = std.f32.cos(angle)
+        }
+    }
+    p
+}
+
+priv fn Network.attend(m: Network, block: str, n: u64, pos: [f32], mut x: [f32]) needs { std.tasks.Tasks } {
+    let name = "$block.attn"
+    let a = m.norm("$block.norm_attn", x)
+    let q = m.linear("$name.linear_q", a, n)
+    let k = m.linear("$name.linear_k", a, n)
+    let v = m.linear("$name.linear_v", a, n)
+    let r = m.project("$name.linear_pos.weight", pos, 2 * n - 1, [])
+    let u = m.values("$name.pos_bias_u")
+    let b = m.values("$name.pos_bias_v")
+    let scores: Vec<f32> = Vec.filled(n, 0.0)
+    let out: Vec<f32> = Vec.filled(n * 1024, 0.0)
+    for t in 0..n { for h in 0..8u64 {
+        let high: f32 = -1.0e30
+        for s in 0..n {
+            let sum: f32 = 0.0
+            for j in h * 128..h * 128 + 128 {
+                let z = q[t * 1024 + j]
+                sum += (z + u[j]) * k[s * 1024 + j] + (z + b[j]) * r[(n - 1 + s - t) * 1024 + j]
+            }
+            scores[s] = sum / 11.3137085
+            high = std.num.max(high, scores[s])
+        }
+        let total: f32 = 0.0
+        for s in 0..n { scores[s] = std.f32.exp(scores[s] - high); total += scores[s] }
+        for s in 0..n {
+            let weight = scores[s] / total
+            for j in h * 128..h * 128 + 128 { out[t * 1024 + j] += weight * v[s * 1024 + j] }
+        }
+    } }
+    let y = m.linear("$name.linear_out", out, n)
+    for i in 0..x.len { x[i] += y[i] }
+}
+
+fn Network.encode_blocks(m: Network, pcm: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
+    let mel = features(pcm)
+    let x = m.subsample(move mel)
+    let n = x.len() / 1024
+    let pos = positions(n)
+    for i in 0..24u64 {
+        let block = "enc.blocks.$i"
+        m.ff("$block.ff1", n, mut x)
+        m.attend(block, n, pos, mut x)
+        m.convolve(block, n, mut x)
+        m.ff("$block.ff2", n, mut x)
+        x = m.norm("$block.norm_out", x)
+    }
+    x
+}
+
+fn Network.encode(m: Network, pcm: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
+    let h = m.encode_blocks(pcm)
+    m.linear("joint.enc", h, h.len() / 1024)
+}

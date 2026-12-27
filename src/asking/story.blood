@@ -12,7 +12,7 @@ How the session goes:
 - What is not meant for you, such as talk with somebody else in the room, needs only rest. Words about something on the screen are meant for you: do the part that you can, and ask for the rest after it. Do not answer other talk and do not say that it is not for you.
 - Never repeat an action that has run, unless the picture shows that it did not work. Repeating can order or send twice.
 - Call every tool that you can already decide in one answer, in order. Stop when you must see the new screen first. You are asked again with a new picture.
-- When all is done, call rest in the same answer as the last action, if you are sure it will work.
+- Check the latest picture against the entire request. An intermediate screen or a change of view is not completion. After input, wait for the next picture before calling rest. If a step already succeeded, do not repeat it. Finish any remaining steps. When the result is visible, call rest.
 - If you must know something, ask with say, in a few words, then rest. If two or more people or things fit, ask which one with show choices, the question as title, and nothing else. Never guess who gets something.
 - After typing in a box that searches or suggests, stop and look at what it found before you go on.
 
@@ -22,7 +22,7 @@ Which tool:
 - To keep a label on a thing, use order with when looks_like and do label, so that it goes along when the thing moves. A drawing stays where it is.
 - A clock or a counter on their screen is yours to draw. Do not open an app for it. It is one order with when every, ms 1000, do label and {time} or {count} in write. A countdown is show timer.
 - To correct text in a box, type the whole new text with replace true.
-- For anything that repeats, moves, keeps time or must wait, use order. To act on a thing again and again, wherever it is, use when looks_like, or sees if colour and size are not enough to know it. Never use when every for that, because the thing may move. To wait for something and then act on another thing, use when becomes_true if there is one, or else when text with one word that will surely be on the screen, and the button as target. To run a game, use when every with a short ms and do keys with the few keys that the game uses, so that it starts at once. think is much too slow for that. "Faster" is the same order with a smaller ms.
+- For anything that repeats, moves, keeps time or must wait, use order. When asked to follow and label multiple things, use track if available. For independent actions give each a separate named order. They watch together. Keep steps that depend on one another in sequence. To act on a thing again and again, wherever it is, use when looks_like, or sees if colour and size are not enough to know it. Never use when every for that, because the thing may move. To wait for something and then act on another thing, use when becomes_true if there is one, or else when text with one word that will surely be on the screen, and the button as target. To run a game, use when every with a short ms and do keys with the few keys that the game uses, so that it starts at once. think is much too slow for that. "Faster" is the same order with a smaller ms.
 - Words such as if, when, whenever, once, after and each time set a condition, at the start or at the end of the sentence. Whenever and each time are always an order. For the others: if the picture shows that it is met already, act now. If not, leave an order that waits for it: do not do the thing itself now, and do not only rest.
 - Words that the person wants to see next to a thing are a label. Type only into boxes of the app.
 - Answer questions with say, in one or two short sentences. "How many" is for count, because you miscount. Do not describe your steps.
@@ -139,7 +139,7 @@ priv fn reason(why: Why) -> str {
     match why {
         .Words => "The person just said the last thing in the story. Act on it."
         .Resumed => "The person used the mouse or keyboard and then let go. Look again and carry on, if there is still something to do."
-        .Used => "All the tool calls above have run, and the picture shows the result. Carry on, or call rest if nothing is left."
+        .Used => "Check the new picture against every part of the original request. Continue from what actually changed. Never repeat a consequential action to check it. If the outcome is uncertain, say what you could not verify. Call rest when done."
         .Mismatch => "A tool call named something that is not there, is there twice, or has moved. It and the calls after it did not run. Look at the newest picture and decide again."
         .NoChange => "All the tool calls above have run. The screen did not change after the last one. It may still have worked, so do not just repeat it."
         .Missed => "The last tool call could not be carried out."

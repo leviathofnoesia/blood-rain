@@ -1,0 +1,110 @@
+namespace blood_rain.app
+
+fn Routines.manage(mut r: Routines, key: str, raw: str, early: bool) -> Option<str> {
+    let teaching = !r.memory.demo.is_empty()
+    let command = teaching || key.starts_with("demonstrate task ") || key.starts_with("remember that ") || key == "show memory" || key == "forget memory" || key == "pause learning" || key == "resume learning" || key == "that worked" || key == "that didn't work" || key == "that did not work" || key.starts_with("forget route ") || key.starts_with("forget preference ")
+    if !command { return .None }
+    if early { return .Some("") }
+    if r.locked { return .Some("Could not unlock memory.") }
+    if teaching {
+        if key == "cancel demonstration" || blood_rain.is_halt(raw) {
+            r.memory.demo = ""
+            r.memory.example = ""
+            return .Some("Demonstration discarded.")
+        }
+        if key == "show demonstration" { return .Some("Teaching ${r.memory.demo}: ${r.memory.example}") }
+        if key == "undo step" {
+            if r.memory.undo.is_empty() { return .Some("No step to undo.") }
+            let last = r.memory.undo.remove(r.memory.undo.len() - 1) catch { std.NotFound => return .Some("No step to undo.") }
+            r.memory.example = "${r.memory.example[0..last]}"
+            return .Some("Removed the last teaching step.")
+        }
+        if key == "finish demonstration" {
+            let name = r.memory.demo.clone()
+            let steps = r.memory.example.clone()
+            if steps.is_empty() { return .Some("Give a step or cancel demonstration.") }
+            r.memory.demo = ""
+            r.memory.example = ""
+            let .Some(answer) = r.command("teach task $name as $steps", false) else { return .Some("Could not save the demonstration.") }
+            return .Some(answer.1.clone())
+        }
+        if key.starts_with("step ") && raw.len() < 512 && r.memory.example.len() < 3000 {
+            r.memory.undo.push(r.memory.example.len())
+            r.memory.example.push("${raw[5..raw.len()]}. ")
+            return .Some("Step added.")
+        }
+        return .Some("Teaching. Say Step followed by instructions, Finish demonstration or Cancel demonstration.")
+    }
+    if key.starts_with("demonstrate task ") {
+        let name = std.text.trim(key[17..key.len()])
+        if name.is_empty() || name.len() > 64 || name.contains(" as ") { return .Some("Use a short task name.") }
+        r.memory.undo.clear()
+        r.memory.demo = name
+        r.memory.example = ""
+        return .Some("Teaching. Click named controls or say Step followed by instructions. Say Finish demonstration to save.")
+    }
+    if key == "show memory" {
+        let out = if r.memory.enabled { "Learning on." } else { "Learning paused." }
+        for p in r.memory.preferences { out.push("\nPreference: $p") }
+        for t in r.memory.routes { out.push("\n${t.key}: ${t.path}") }
+        return .Some(move out)
+    }
+    if key == "forget memory" {
+        let enabled = r.memory.enabled
+        r.memory = Memory.new()
+        r.memory.enabled = enabled
+        r.dirty = true
+        return .Some("Cleared routes and preferences. Named tasks kept.")
+    }
+    if key == "pause learning" || key == "resume learning" {
+        r.memory.enabled = key == "resume learning"
+        r.dirty = true
+        return .Some(if r.memory.enabled { "Learning resumed." } else { "Automatic learning and route recall paused." })
+    }
+    if key.starts_with("remember that ") {
+        let p = std.text.trim(raw[14..raw.len()])
+        if p.len() > 240 || sensitive(p) || p.is_empty() { return .Some("Use a short preference without sensitive information.") }
+        for old in r.memory.preferences { if old == p { return .Some("Already remembered.") } }
+        if r.memory.preferences.len() >= 12 { return .Some("Memory full. Forget a preference first.") }
+        r.memory.preferences.push(p)
+        r.dirty = true
+        return .Some("Preference saved.")
+    }
+    if key.starts_with("forget preference ") {
+        for i in 0..r.memory.preferences.len() {
+            let p = std.text.lower(r.memory.preferences[i])
+            if key == "forget preference $p" || "$key." == "forget preference $p" {
+                let _ = r.memory.preferences.remove(i) catch { std.NotFound => return .Some("Preference missing.") }
+                r.dirty = true
+                return .Some("Preference removed.")
+            }
+        }
+        return .Some("Preference missing.")
+    }
+    let target = if key.starts_with("forget route ") { "${key[13..key.len()]}" } else { r.memory.last.clone() }
+    for i in 0..r.memory.routes.len() {
+        if r.memory.routes[i].key != target { continue }
+        r.dirty = true
+        if key == "that worked" { r.memory.routes[i].wins = 2; return .Some("Confirmed this route.") }
+        let _ = r.memory.routes.remove(i) catch { std.NotFound => return .Some("Route missing.") }
+        r.memory.last = ""
+        return .Some("Discarded this route.")
+    }
+    .Some("No matching route.")
+}
+
+fn Desk.demonstrated(mut d: Desk) needs { blood_rain.win.Win32 } {
+    d.shell.teaching = !d.routines.memory.demo.is_empty()
+    let click = d.shell.example_click.clone()
+    d.shell.example_click = .None
+    if !d.shell.teaching || d.overlay.typing { return }
+    let .Some(c) = click else { return }
+    let label = navigation(c)
+    if label.is_empty() || d.routines.memory.example.len() >= 3000 {
+        d.overlay.say("Step missed. Say Step followed by instructions.")
+        return
+    }
+    d.routines.memory.undo.push(d.routines.memory.example.len())
+    d.routines.memory.example.push("Select the ${c.kind} labeled ${std.json.encode(label)}. ")
+    d.overlay.say("Learned $label")
+}

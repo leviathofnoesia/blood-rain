@@ -2,35 +2,72 @@
 namespace blood_rain.win
 
 /// What can be changed in the window. `thinker` is only shown. `ears_key` is empty if a saved key stays as it is.
-pub struct Options { thinker: str, model: str, keys: u64, quick: bool, ears: bool, ears_key: str, startup: bool }
+pub struct Options { prices: str, live: LiveOptions, saved: bool, thinker: str, model: str, keys: Vec<Shortcut>, theme: u64, quick: bool, ears: bool, ears_key: str, startup: bool }
 
 pub enum Decision { Nothing, Save { options: Options }, OtherThinker }
 
 /// How the settings call the thinker that uses the plan of ChatGPT.
 pub const CHATGPT: str = "ChatGPT"
 
-priv enum OptionMsg { Other, Model(ui.FieldChange), Unfold, Keys(u64), Quick, Voice(u64), EarsKey(ui.FieldChange), Startup, Check, Get, Help, Tour, Usage, Save, Close, Beat }
+priv enum ModelJob { List, Test(str) }
+priv enum ModelAnswer { List(Result<Vec<str>, str>), Tested(str) }
 
-priv struct OptionState { o: Options, had_key: bool, old_keys: u64, model: ui.TextField, ears_key: ui.TextField, unfolded: bool, note: str, newer: bool, ask: bool, tour: bool, page: str, end: Option<Decision>, beat: Beat }
+priv enum OptionMsg { Diagram(u64), Prices(ui.FieldChange), Shield, Observer(u64), Scope(u64), Duration(u64), Sound, Google(ui.FieldChange), Forget, Link(str), Other, Model(ui.FieldChange), Browse, Back, Search(ui.FieldChange), Pick(str), Bindings, Edit(u64), Record, Custom(ui.FieldChange), Apply, Reset, Defaults, Theme(u64), Quick, Voice(u64), EarsKey(ui.FieldChange), Startup, Check, Get, Help, Tour, Usage, Save, Close, Beat }
+
+priv struct OptionState { diagram: u64, original_prices: str, prices: ui.TextField, shield: bool, google: ui.TextField, o: Options, had_key: bool, keys: ui.TextField, shortcuts: bool, editing: Option<u64>, recording: bool, own: bool, edit_keys: bool, guest: bool, model: ui.TextField, ears_key: ui.TextField, picker: bool, search: ui.TextField, names: Vec<str>, trouble: str, loading: bool, request: bool, save: bool, testing: bool, note: str, newer: bool, ask: bool, tour: bool, page: str, end: Option<Decision>, beat: Beat }
 
 /// Shows the settings until they are saved or left. `had_key` if a key for speech is saved already. Use it on the first thread.
-pub fn show_options(o: Options, had_key: bool) -> Decision needs { std.Unsafe, std.sys.Process, Programs, std.tasks.Tasks, Win32, Ui, Tray, Gpu, Http, ui.WindowHost } {
+pub fn show_options(source: Model, own: bool, edit_keys: bool, o: Options, had_key: bool) -> Decision needs { std.Unsafe, std.sys.Process, Programs, std.tasks.Tasks, Win32, Ui, Tray, Gpu, Vault, ui.WindowHost } {
     let r = ui.app.Runner.open<u64, OptionMsg>()
     defer r.close()
     r.set_idle_wait_ms(8)
-    let kind = standing(780.0)
+    let kind = standing(752.0)
     let dressed = false
-    let s = OptionState { o: o.clone(), had_key, old_keys: o.keys, model: ui.TextField { value: o.model.clone() }, ears_key: ui.TextField {}, unfolded: false, note: "", newer: false, ask: false, tour: false, page: "", end: .None, beat: STILL }
+    let s = OptionState { diagram: 0, original_prices: o.prices.clone(), prices: ui.TextField { value: o.prices.clone() }, shield: false, google: ui.TextField {}, o: o.clone(), had_key, keys: ui.TextField {}, shortcuts: false, editing: .None, recording: false, own, edit_keys, guest: source.is_guest(), model: ui.TextField { value: o.model.clone() }, ears_key: ui.TextField {}, picker: false, search: ui.TextField {}, names: Vec.new(), trouble: "", loading: false, request: false, save: false, testing: false, note: "", newer: false, ask: false, tour: false, page: "", end: .None, beat: Beat { theme: o.theme, ..STILL } }
     let asks: std.sync.Channel<bool> = std.sync.Channel.unbounded()
     let found: std.sync.Channel<Result<str, str>> = std.sync.Channel.unbounded()
+    let jobs: std.sync.Channel<ModelJob> = std.sync.Channel.unbounded()
+    let replies: std.sync.Channel<ModelAnswer> = std.sync.Channel.unbounded()
     scope {
+        let worker = fork { loop {
+            let job = jobs.recv() catch { std.sync.ChannelClosed { .. } => break }
+            let answer: ModelAnswer = match move job {
+                .List => .List(available_models(source))
+                .Test(id) => .Tested(check_selection(source, id))
+            }
+            let _ = replies.send(move answer)
+        } }
         let looking = fork { loop {
             let _ = asks.recv() catch { std.sync.ChannelClosed { .. } => break }
             let _ = found.send(newest_version())
         } }
+        let armed = false
         loop {
+            if s.recording && armed {
+                let label = recorded()
+                if !label.is_empty() {
+                    s.keys = ui.TextField { value: move label }
+                    s.recording = false
+                    r.invalidate_all()
+                }
+            }
             if s.beat.step() { r.invalidate_all() }
             while found.try_recv() is .Ok(x) { s.hear_version(x); r.invalidate_all() }
+            while replies.try_recv() is .Ok(a) {
+                match move a {
+                    .List(result) => {
+                        s.loading = false
+                        match move result { .Ok(names) => s.names = move names, .Err(why) => s.trouble = move why }
+                    }
+                    .Tested(why) => {
+                        s.testing = false
+                        if why.is_empty() { s.end = .Some(.Save { options: s.o.clone() }) } else { s.note = move why }
+                    }
+                }
+                r.invalidate_all()
+            }
+            if s.end.is_some() { break }
+            armed = s.recording
             let open = r.next(mut s, |s, mut sh| {
                 sh.window_with(1, "Blood Rain settings", ui.app.WindowSpec { kind, screen_share_private: true })
                 if !s.beat.off { sh.every("beat", std.time.millis(FRAME_MS), .Beat) }
@@ -39,22 +76,27 @@ pub fn show_options(o: Options, had_key: bool) -> Decision needs { std.Unsafe, s
             if std.mem.replace(mut s.ask, false) { let _ = asks.send(true) }
             if std.mem.replace(mut s.tour, false) { let _ = start_us("--tour") }
             if !s.page.is_empty() { browse(std.mem.take(mut s.page)) }
-            if s.o.keys != s.old_keys && s.note.is_empty() && !are_free(s.o.keys) { s.note = "Another app uses ${KEYS[s.o.keys].0}. Choose other keys."; s.o.keys = s.old_keys; r.invalidate_all() }
+            if std.mem.replace(mut s.request, false) { let _ = jobs.send(.List) }
+            if std.mem.replace(mut s.save, false) {
+                if s.available_keys(o.keys) {
+                    if s.o.model == o.model || s.guest { s.end = .Some(.Save { options: s.o.clone() }) }
+                    else { s.testing = true; let _ = jobs.send(.Test(s.o.model.clone())) }
+                }
+                r.invalidate_all()
+            }
             if !open { s.end = .Some(.Nothing) }
             if s.end.is_some() { break }
         }
+        std.sync.Channel.close(jobs)
+        std.tasks.Task.join_ok(move worker)
         std.sync.Channel.close(asks)
         std.tasks.Task.join_ok(move looking)
     }
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move replies)
     std.sync.Channel.release(move asks)
     std.sync.Channel.release(move found)
     s.end ?? .Nothing
-}
-
-priv fn are_free(keys: u64) -> bool needs { Ui } {
-    if Ui.hotkey(0, 9, KEYS[keys].1, KEYS[keys].2) == 0 { return false }
-    let _ = Ui.drop_hotkey(0, 9)
-    true
 }
 
 priv fn OptionState.hear_version(mut s: OptionState, x: Result<str, str>) {
@@ -63,13 +105,47 @@ priv fn OptionState.hear_version(mut s: OptionState, x: Result<str, str>) {
 }
 
 priv fn OptionState.press(mut s: OptionState, move m: OptionMsg) {
+    if s.testing { if m is .Close { s.end = .Some(.Nothing) }; return }
     match move m {
+        .Prices(c) => { let _ = s.prices.apply_change(c); s.note = "" }
+        .Diagram(i) => { s.diagram = i; s.beat.since = s.beat.now }
+        .Shield => { s.shield = !s.shield; s.diagram = 0; s.note = "" }
+        .Observer(i) => { s.o.live.mode = i; s.note = "" }
+        .Scope(i) => s.o.live.all = i == 1
+        .Duration(i) => s.o.live.duration = i
+        .Sound => s.o.live.audio = !s.o.live.audio
+        .Google(c) => { let _ = s.google.apply_change(c); s.note = "" }
+        .Forget => { s.google = ui.TextField {}; s.o.saved = false; s.o.live.mode = 0; s.o.live.audio = false }
+        .Link(url) => s.page = move url
         .Other => s.end = .Some(.OtherThinker)
         .Model(c) => { let _ = s.model.apply_change(c) }
-        .Unfold => s.unfolded = !s.unfolded
-        .Keys(i) => { s.unfolded = false; s.o.keys = i; s.note = "" }
+        .Browse => {
+            s.picker = true
+            s.trouble = ""
+            s.search = ui.TextField {}
+            if s.guest { s.names = Vec.new(); for id in ["sonnet", "opus", "haiku"] { s.names.push(id.clone()) } }
+            else if !s.loading { s.names = Vec.new(); s.loading = true; s.request = true }
+        }
+        .Back => {
+            s.recording = false
+            s.note = ""
+            if s.editing.is_some() { s.editing = .None } else { s.shortcuts = false; s.picker = false }
+        }
+        .Theme(i) => { s.o.theme = i; s.beat.theme = i }
+        .Bindings => { s.shortcuts = true; s.note = "" }
+        .Edit(i) => { s.editing = .Some(i); s.keys = ui.TextField { value: s.o.keys[i].label.clone() }; s.note = "" }
+        .Record => { s.recording = !s.recording; s.note = "" }
+        .Apply => s.apply_binding()
+        .Defaults => for i in 0..8u64 {
+            if i == 0 && !s.edit_keys { continue }
+            if command_key(i, DEFAULTS[i]) is .Some(k) { s.o.keys[i] = move k }
+        }
+        .Search(c) => { let _ = s.search.apply_change(c) }
+        .Pick(id) => { s.model = ui.TextField { value: move id }; s.picker = false; s.note = "" }
+        .Custom(c) => { let _ = s.keys.apply_change(c); s.note = "" }
+        .Reset => if s.editing is .Some(i) { s.recording = false; s.keys = ui.TextField { value: DEFAULTS[i] }; s.note = "" }
         .Quick => s.o.quick = !s.o.quick
-        .Voice(i) => s.o.ears = i == 1
+        .Voice(i) => { s.o.ears = i == 1; s.note = "" }
         .EarsKey(c) => { let _ = s.ears_key.apply_change(c) }
         .Startup => s.o.startup = !s.o.startup
         .Check => { s.note = "Asking GitHub"; s.ask = true }
@@ -78,10 +154,18 @@ priv fn OptionState.press(mut s: OptionState, move m: OptionMsg) {
         .Tour => s.tour = true
         .Usage => s.page = USAGE_PAGE
         .Save => {
+            s.o.prices = std.text.trim(s.prices.value)
+            if s.o.model != std.text.trim(s.model.value) && s.o.prices == s.original_prices { s.o.prices = "" }
+            if !s.o.prices.is_empty() && (s.o.prices.contains("\n") || s.o.prices.contains("\r") || rates(s.o.prices).is_none()) { s.note = "Use three USD rates, for example 3, 15, 0.3"; return }
+            s.o.live.key = std.text.trim(s.google.value)
+            if s.o.live.mode != 0 && !s.o.saved && s.o.live.key.is_empty() { s.shield = true; s.note = "Add a Gemini API key or select Thinker."; return }
+            if !s.o.live.key.is_empty() && !valid_id(s.o.live.key) { s.shield = true; s.note = "Check your Gemini key for spaces or invalid characters."; return }
             s.o.model = std.text.trim(s.model.value)
             s.o.ears_key = std.text.trim(s.ears_key.value)
-            if s.o.ears && s.o.ears_key.is_empty() && !s.had_key { s.note = "Paste a key of OpenAI for the voice, or choose Windows voice typing."; return }
-            s.end = .Some(.Save { options: s.o.clone() })
+            if s.o.ears && s.o.ears_key.is_empty() && !s.had_key { s.note = "Enter an OpenAI API key or choose Ossicle."; return }
+            if !s.o.model.is_empty() && !valid_id(s.o.model) { s.note = "Enter one model ID."; return }
+            s.note = ""
+            s.save = true
         }
         .Close => s.end = .Some(.Nothing)
         .Beat => {}
@@ -89,37 +173,110 @@ priv fn OptionState.press(mut s: OptionState, move m: OptionMsg) {
 }
 
 priv fn OptionState.draw(s: OptionState, mut v: ui.View<OptionMsg>) {
+    if s.shield { s.draw_shield(mut v); return }
+    if s.shortcuts { s.draw_bindings(mut v); return }
+    if s.picker { s.draw_models(mut v); return }
+    if s.testing {
+        page(mut v, s.beat, "Checking model", |mut v| {
+            v.text("checking", "Checking whether this model can use tools...", v.style(words_style(15.0, true, false)))
+            big(mut v, s.beat.theme, "close", "Cancel", false, .Close)
+        })
+        return
+    }
     page(mut v, s.beat, "Settings", |mut v| {
         v.scroll("all", ui.Box { h: .Fill }) { mut v =>
-            v.col("list", ui.Box { gap: 14.0 }) { mut v =>
+            v.col("list", ui.Box { gap: 20.0 }) { mut v =>
                 v.row("who", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                    v.text_box("name", "Thinker: ${s.o.thinker}", .Fill, .Fixed(22.0), v.style(words_style(15.0, false, false)))
+                    v.text_box("name", if s.o.thinker == CHATGPT { "ChatGPT plan" } else if s.o.thinker == "none yet" { "Choose a provider" } else { s.o.thinker }, .Fill, .Hug, v.style(words_style(15.0, true, false)))
+                    if s.o.thinker == CHATGPT { ui.kit.button(mut v, "usage", "Manage usage", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .Usage) }
                     ui.kit.button(mut v, "other", "Change", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .Other)
                 }
-                if s.o.thinker == CHATGPT {
-                    v.row("plan", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                        v.text_box("using", "Using ChatGPT plan", .Fill, .Fixed(20.0), v.style(words_style(13.0, false, true)))
-                        ui.kit.button(mut v, "usage", "Manage usage", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .Usage)
+                if s.own && s.o.thinker != "none yet" {
+                    v.col("model-group", ui.Box { gap: 6.0 }) { mut v =>
+                        v.row("models", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                            v.text_box("label", "Model", .Fill, .Hug, v.style(words_style(15.0, true, false)))
+                            ui.kit.button(mut v, "browse", "Choose model", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .Browse)
+                        }
+                        ui.kit.field(mut v, "model", if s.o.thinker == CHATGPT || s.guest { "Automatic (or enter a model ID)" } else { "Model ID" }, s.model, .Dark, |move c| .Model(move c))
+                    }
+                } else if !s.own { v.text("fixed", "Model set by BLOOD_RAIN_URL and BLOOD_RAIN_MODEL", v.style(words_style(13.0, false, true))) }
+                v.row("privacy", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    v.text_box("privacy-title", "Bloody Shield", .Fill, .Hug, v.style(words_style(15.0, true, false)))
+                    ui.kit.button(mut v, "live", "Models & privacy", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .Shield)
+                }
+                v.col("meter", ui.Box { gap: 6.0 }) { mut v =>
+                    v.text("meter-name", "Thinker usage", v.style(words_style(15.0, true, false)))
+                    v.text_box("tray-guide", "Tray → Show thinker meter. ~ means estimated.\nGemini Live billed separately.", .Fill, .Hug, v.style(words_style(14.0, false, true)))
+                    if s.o.thinker != CHATGPT && !s.guest && s.o.thinker != "none yet" {
+                        v.text_box("price-label", "USD per 1M tokens   /   Input, output, cached input", .Fill, .Hug, v.style(words_style(14.0, false, true)))
+                        ui.kit.field(mut v, "prices", "Example: 3, 15, 0.3", s.prices, .Dark, |move c| .Prices(move c))
                     }
                 }
-                ui.kit.field(mut v, "model", "Its model. Leave this empty for the usual one", s.model, .Dark, |move c| .Model(move c))
-                v.text("keys", "Keys that start it", v.style(words_style(13.0, false, true)))
-                ui.kit.select(mut v, "pick", "", [KEYS[0].0, KEYS[1].0, KEYS[2].0, KEYS[3].0, KEYS[4].0], .Some(s.o.keys), s.unfolded, .Dark, .Unfold, |i| .Keys(i))
-                ui.kit.switch(mut v, "quick", "Fast clicks with this PC's graphics card", s.o.quick, .Quick, .Dark)
-                ui.kit.switch(mut v, "startup", "Start together with Windows", s.o.startup, .Startup, .Dark)
-                v.text("voice", "Voice", v.style(words_style(13.0, false, true)))
-                ui.kit.segments(mut v, "ears", ["Windows voice typing", "OpenAI"], if s.o.ears { 1 } else { 0 }, PAGE_W - SIDE * 2.0, .Dark, |i| .Voice(i))
-                if s.o.ears { ui.kit.field(mut v, "key", if s.had_key { "Key of OpenAI. Leave this empty to keep the saved one" } else { "Key of OpenAI. You pay OpenAI for what it hears" }, s.ears_key, .Dark, |move c| .EarsKey(move c)) }
+                v.row("bindings", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    v.text_box("keys", "Shortcuts", .Fill, .Hug, v.style(words_style(15.0, true, false)))
+                    v.text("current", s.o.keys[0].label, v.style(words_style(13.0, false, true)))
+                    ui.kit.button(mut v, "adjust", "Customize", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .Bindings)
+                }
+                v.col("appearance", ui.Box { gap: 8.0 }) { mut v =>
+                    v.text("theme", "Theme", v.style(words_style(15.0, true, false)))
+                    ui.kit.segments(mut v, "themes", ["Blood", "Midnight", "Forest"], s.o.theme, form_width(mut v), .Dark, |i| .Theme(i))
+                }
+                let group = switch_group(mut v, s.beat.theme)
+                v.col("preferences", group) { mut v =>
+                    ui.kit.switch(mut v, "quick", "Use Saccade, our local engine.", s.o.quick, .Quick, .Dark)
+                    divider(mut v)
+                    ui.kit.switch(mut v, "startup", "Start with Windows", s.o.startup, .Startup, .Dark)
+                }
+                v.col("audio", ui.Box { gap: 8.0 }) { mut v =>
+                    v.text("voice", "Speech recognition", v.style(words_style(15.0, true, false)))
+                    ui.kit.segments(mut v, "ears", ["Ossicle  /  Local", "OpenAI"], if s.o.ears { 1 } else { 0 }, form_width(mut v), .Dark, |i| .Voice(i))
+                    if !s.o.ears {
+                        ossicle(mut v, s.beat)
+                    } else { ui.kit.field(mut v, "key", if s.had_key { "Leave blank to keep your saved API key" } else { "OpenAI API key (billed separately)" }, s.ears_key, .Dark, |move c| .EarsKey(move c)) }
+                }
+                divider(mut v)
                 v.row("version", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                    v.text_box("number", "Version ${blood_rain.VERSION}", .Fill, .Fixed(22.0), v.style(words_style(15.0, false, false)))
+                    v.text_box("number", "v${blood_rain.VERSION}", .Fill, .Hug, v.style(words_style(13.0, false, true)))
                     ui.kit.button(mut v, "tour", "Tour", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .Tour)
                     ui.kit.button(mut v, "help", "Help", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .Help)
                     if s.newer { ui.kit.button(mut v, "get", "Get it", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .Get) } else { ui.kit.button(mut v, "check", "Check for updates", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .Check) }
                 }
             }
         }
-        if !s.note.is_empty() { v.text_box("note", s.note, .Fill, .Fixed(40.0), v.style(words_style(14.0, true, false))) }
-        big(mut v, "save", "Save", true, .Save)
-        big(mut v, "close", "Cancel", false, .Close)
+        if !s.note.is_empty() {
+            v.scroll("notice", ui.Box { h: .Fixed(if s.note.len() < 40 { 28.0 } else { std.num.min(112.0, v.height() * 0.2) }) }) { mut v =>
+                v.text_box("note", s.note, .Fill, .Hug, v.style(words_style(14.0, true, false)))
+            }
+        }
+        actions(mut v, s.beat.theme, "Cancel", .Close, "Save changes", .Save)
+    })
+}
+
+priv fn OptionState.draw_models(s: OptionState, mut v: ui.View<OptionMsg>) {
+    page(mut v, s.beat, "Choose model", |mut v| {
+        ui.kit.field(mut v, "search", "Search models", s.search, .Dark, |move c| .Search(move c))
+        let query = std.text.lower(std.text.trim(s.search.value))
+        let usual = if s.guest { "sonnet" } else { preferred(s.names) }
+        if s.o.thinker == CHATGPT || s.guest {
+            big(mut v, s.beat.theme, "auto", "Automatic ($usual)", s.model.value.is_empty(), .Pick(""))
+        }
+        v.scroll("results", ui.Box { h: .Fill }) { mut v =>
+            v.col("choices", ui.Box { gap: 8.0 }) { mut v =>
+                if s.loading { v.text("loading", "Loading models...", v.style(words_style(14.0, false, true))) }
+                if !s.trouble.is_empty() {
+                    v.text_box("error", s.trouble, .Fill, .Hug, v.style(words_style(14.0, false, false)))
+                    big(mut v, s.beat.theme, "retry", "Try again", false, .Browse)
+                }
+                let count: u64 = 0
+                for i in 0..s.names.len() {
+                    let id = s.names[i]
+                    if !query.is_empty() && !std.text.lower(id).contains(query) { continue }
+                    count += 1
+                    big(mut v, s.beat.theme, "option$i", id, id == s.model.value, .Pick(id.clone()))
+                }
+                if count == 0 && !s.names.is_empty() { v.text("empty", "No matches. Try another name.", v.style(words_style(14.0, false, true))) }
+            }
+        }
+        big(mut v, s.beat.theme, "back", "Back", false, .Back)
     })
 }

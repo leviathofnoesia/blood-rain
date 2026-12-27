@@ -1,0 +1,86 @@
+namespace blood_rain.app
+
+/// Keep the request open while Windows delivers the asynchronous change.
+struct WindowGoal { request: u64, app: str, minimize: u64, until: u64, check: u64 }
+
+fn Desk.open_app(mut d: Desk, request: u64, screen: blood_rain.Screen) -> bool needs { blood_rain.win.Win32, blood_rain.win.Ui } {
+    if d.shell.session.early || d.shell.session.pressed || d.shell.session.hands != .Free || d.shell.session.request != request { return false }
+    let down = blood_rain.win.minimize_name(d.words)
+    let app = if down.is_empty() { blood_rain.win.app_name(d.words) } else { down.clone() }
+    if app.is_empty() || app.contains("/") || app.contains("\\") || app.contains(":") { return false }
+    let now = blood_rain.win.Win32.ticks()
+    let goal = WindowGoal { request, app: app.clone(), minimize: 0, until: now + 5000, check: now }
+    let current = blood_rain.win.belongs_to(screen.window, app)
+    if !down.is_empty() {
+        let target = if current { screen.window } else { 0u64 }
+        if !current {
+            for c in screen.controls {
+                if c.kind != blood_rain.BEHIND || !blood_rain.win.belongs_to(c.id, app) { continue }
+                if target != 0 { return false }
+                target = c.id
+            }
+        }
+        if target == 0 { return false }
+        if !d.shell.minimize_app(target, app, request, mut d.out) {
+            d.overlay.say("Could not minimize $app.")
+            d.tell(.PlanEnd { request, rest: true })
+        } else {
+            goal.minimize = target
+            d.shell.session.thought.told = true
+            d.goal = .Some(move goal)
+        }
+        return true
+    }
+    if current {
+        d.tell(.PlanEnd { request, rest: true })
+        return true
+    }
+    for c in screen.controls {
+        if c.kind != blood_rain.BEHIND || !blood_rain.win.belongs_to(c.id, app) { continue }
+        let at = blood_rain.Target.Named { name: c.name.clone() }
+        let .Some(hit) = screen.hit(at, screen.grid) else { return false }
+        if hit.control != c.id || !blood_rain.win.can_reach(c.id) { return false }
+        d.tell(.Planned { request, line: blood_rain.Line { n: request * 1000, op: .Switch { note: "" }, at, careful: false } })
+        d.tell(.PlanEnd { request, rest: true })
+        return true
+    }
+    for link in d.links {
+        if link.name != app { continue }
+        if d.shell.open_link(link, request, mut d.out) {
+            d.shell.session.thought.told = true
+            d.goal = .Some(move goal)
+        } else {
+            d.overlay.say("Could not open $app.")
+            d.tell(.PlanEnd { request, rest: true })
+        }
+        return true
+    }
+    false
+}
+
+fn Desk.check_goal(mut d: Desk) needs { blood_rain.win.Win32 } {
+    let .Some(g) = d.goal else { return }
+    let request = g.request
+    if request != d.shell.session.request || !d.shell.session.on || !d.shell.session.thought.open {
+        d.goal = .None
+        return
+    }
+    let now = blood_rain.win.Win32.ticks()
+    if now < g.check { return }
+    let front = blood_rain.win.Win32.foreground()
+    let done = if g.minimize != 0 {
+        blood_rain.win.Win32.iconic(g.minimize) != 0 && blood_rain.win.belongs_to(g.minimize, g.app)
+    } else { blood_rain.win.belongs_to(front, g.app) }
+    if !done && now < g.until {
+        d.goal = .Some(WindowGoal { check: now + 100, ..g.clone() })
+        return
+    }
+    if !done {
+        d.story.add("Windows accepted the request but the requested window state was not confirmed. Check the current screen before doing anything else. Do not duplicate an open window.")
+        d.goal = .None
+        d.tell(.Garbled { request, call: "Verify the window state and finish the request." })
+        return
+    }
+    d.goal = .None
+    d.tell(.PlanEnd { request, rest: true })
+}

@@ -162,6 +162,7 @@ float4 ps(float4 at : SV_Position) : SV_Target {
     c = pow(saturate(c * 1.15 / (1 + 0.18 * c)), 1 / 2.2);
     c += (hash(at.xy + frac(t) * 61.0) - 0.5) / 255.0 * step(0.001, a);
     // See-through dots carry their own share of light already.
+    // THEME
     return float4(min(saturate(c), a > 0.999 ? 1 : a + saturate(c)), a) * (1 - leave);
 }
 """

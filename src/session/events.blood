@@ -25,6 +25,8 @@ pub enum Event {
     Planned { request: u64, line: Line }
     /// `rest` if there is nothing more to do until something new happens.
     PlanEnd { request: u64, rest: bool }
+    /// Evidence for local learning. Never authorizes an action.
+    Review { request: u64, keep: Vec<u64> }
     /// The thinker wrote a call that makes no sense. Its earlier calls still count, and then it is asked again.
     Garbled { request: u64, call: str }
     /// The thinker cannot be reached, or refused.
@@ -41,7 +43,7 @@ pub enum Event {
 }
 
 /// A `Sight` order, for the eyes. `follow` when every small move of the thing counts, as for a label.
-pub struct Seek { order: u64, window: u64, thing: Thing, follow: bool, clicks: bool }
+pub struct Seek { label_id: str, order: u64, window: u64, thing: Thing, follow: bool, clicks: bool }
 
 pub enum Effect {
     /// Send a `Saw` with this number now, and again whenever the screen changes and settles.
@@ -51,7 +53,7 @@ pub enum Effect {
     Watch { seeks: Vec<Seek> }
     Think { request: u64, why: Why }
     /// Ask about the newest picture, and answer with `Judged`.
-    Judge { order: u64, state: str }
+    Judge { order: u64, asked: u64, state: str }
     Cancel { request: u64 }
     /// `order` is the standing order that does this, or 0.
     Act { act: u64, line: Line, place: Place, from: Spot, to: Spot, order: u64 }

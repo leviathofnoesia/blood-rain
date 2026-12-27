@@ -1,0 +1,66 @@
+namespace blood_rain.win
+
+pub struct LiveOptions { mode: u64, duration: u64, all: bool, audio: bool, key: str }
+
+pub fn LiveOptions.minutes(o: LiveOptions) -> u64 { if o.duration == 2 { 5 } else if o.duration == 1 { 2 } else { 1 } }
+pub fn LiveOptions.name(o: LiveOptions) -> str { if o.mode == 1 { "gemini-live-1" } else if o.mode == 2 { "gemini-4-live" } else { "thinker" } }
+
+priv fn explain(mut v: ui.View<OptionMsg>, id: str, text: str, _height: f32) {
+    v.text_box(id, text, .Fill, .Hug, v.style(words_style(14.0, false, true)))
+}
+
+fn OptionState.draw_shield(s: OptionState, mut v: ui.View<OptionMsg>) {
+    let o = s.o.live
+    let width = form_width(mut v)
+    let theme = s.beat.theme
+    page(mut v, s.beat, "Bloody Shield", |mut v| {
+        v.scroll("shield-list", ui.Box { h: .Fill }) { mut v =>
+            v.col("shield-body", ui.Box { gap: 14.0 }) { mut v =>
+                ui.kit.segments(mut v, "preview", ["Standard", "Live", "Stop"], s.diagram, width, .Dark, |i| .Diagram(i))
+                shield_art(mut v, s.beat, s.diagram, o)
+                let caption = if s.diagram == 0 { "Live is off by default. Requests can include your window, its text and other titles. Local change notes last 8 seconds." }
+                    else if s.diagram == 1 { "Live sends up to one frame per second, even when idle. Saving only sets preferences. Start from the shield or tray." }
+                    else { "Press the red shield to stop new uploads. Live notes expire here after 15 seconds. Providers can keep what they received." }
+                explain(mut v, "caption", caption, 64.0)
+                divider(mut v)
+                v.text("observer", "Live observer", v.style(words_style(16.0, true, false)))
+                ui.kit.segments(mut v, "observers", ["Thinker", "Live 1", "4 Live"], o.mode, width, .Dark, |i| .Observer(i))
+                let card = switch_group(mut v, theme)
+                card.gap = 6.0
+                card.pad = ui.Insets.all(14.0)
+                v.col("model-card", card) { mut v =>
+                    v.text("name", if o.mode == 0 { "Current thinker  /  Snapshots" } else if o.mode == 1 { "Gemini Live 1  /  Video + voice" } else { "Gemini 4 Live  /  Video + voice" }, v.style(words_style(15.0, true, false)))
+                    if o.mode == 0 {
+                        explain(mut v, "access", "ChatGPT quota or HTTPS API rates\nUp to 60 requests/min   ·   No live audio", 44.0)
+                        explain(mut v, "astra", "Astra 6.3   ·   Recordings only for video\nUSD 8 input / 40 output per 1M text tokens", 44.0)
+                        ui.kit.button(mut v, "rates", "Astra capabilities and rates", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .Link("https://developers.openai.com/api/docs/models/gpt-6.3-astra"))
+                    } else {
+                        explain(mut v, "access", "Google API key   ·   1 fps   ·   Optional mic\nYour thinker gets short descriptions.", 44.0)
+                        let units = (if o.mode == 1 { 15u64 } else { 2u64 }) + (if o.audio { 5u64 } else { 0u64 })
+                        let cost = units * o.minutes()
+                        let price = if cost < 10 { "0.00$cost" } else if cost < 100 { "0.0$cost" } else { "0.100" }
+                        v.text("estimate", "~USD $price   /   ${o.minutes()} min input", v.style(words_style(15.0, true, false)))
+                        explain(mut v, "cost", if o.mode == 1 { "Video $$0.015/min   ·   Mic $$0.005/min" } else { "Video $$0.002/min   ·   Mic $$0.005/min" }, 22.0)
+                        explain(mut v, "output", "Audio output $$0.018/min, even muted.\nContext and thinker usage extra.", 44.0)
+                        explain(mut v, "free", "Free quota varies. Google may use free-tier data to improve its products.", 44.0)
+                        ui.kit.button(mut v, "rates", "Check pricing and data terms", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .Link("https://ai.google.dev/gemini-api/docs/models/${o.name()}#pricing"))
+                    }
+                }
+                v.text("what", "What to share", v.style(words_style(15.0, true, false)))
+                ui.kit.segments(mut v, "scope", ["Active window", "All monitors"], if o.all { 1 } else { 0 }, width, .Dark, |i| .Scope(i))
+                explain(mut v, "scope-note", if o.all { "Includes passwords and notifications on every display." } else { "Follows focus. Overlapping content can be visible." }, 40.0)
+                ui.kit.segments(mut v, "minutes", ["1 minute", "2 minutes", "5 minutes"], o.duration, width, .Dark, |i| .Duration(i))
+                if o.mode != 0 {
+                    ui.kit.switch(mut v, "mic", "Include continuous microphone audio", o.audio, .Sound, .Dark)
+                    explain(mut v, "sound", "Separate from Talk. Includes nearby voices.\nNo system audio. Replies are muted.", 44.0)
+                    ui.kit.field(mut v, "google", if s.o.saved { "Leave blank to keep the saved key" } else { "Gemini API key" }, s.google, .Dark, |move c| .Google(move c))
+                    ui.kit.button(mut v, "get-key", "Get a key in Google AI Studio", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .Link("https://aistudio.google.com/apikey"))
+                }
+                if s.o.saved || !s.google.value.is_empty() { big(mut v, theme, "remove", "Remove Gemini key on save", false, .Forget) }
+                explain(mut v, "retention", "Live notes expire locally after 15 seconds. Providers may keep uploads.", 44.0)
+            }
+        }
+        if !s.note.is_empty() { explain(mut v, "error", s.note, 44.0) }
+        big(mut v, theme, "back", "Back to settings", false, .Shield)
+    })
+}

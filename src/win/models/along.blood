@@ -89,7 +89,7 @@ priv fn faster(sound: Vec<i16>) -> Vec<u8> {
     std.bytes.Bytes.into_vec(move out)
 }
 
-priv fn post(socket: u64, text: str) -> bool needs { Http } { let b = std.bytes.of_str(text); Http.say(socket, 2, b, b.len().to_u32()) == 0 }
+fn post(socket: u64, text: str) -> bool needs { Http } { let b = std.bytes.of_str(text); Http.say(socket, 2, b, b.len().to_u32()) == 0 }
 
 /// Takes clips until `clips` closes. The connection opens with the first sentence and stays open.
 pub fn write_along(m: Model, clips: std.sync.Channel<blood_rain.Clip>, said: std.sync.Channel<Said>, home: u32) needs { std.tasks.Tasks, Win32, Http } {
@@ -136,15 +136,15 @@ priv fn give_up(clip: blood_rain.Clip, clips: std.sync.Channel<blood_rain.Clip>,
 }
 
 /// Whole messages from the server, until the connection ends.
-priv fn read_along(socket: u64, news: std.sync.Channel<str>) needs { Http } {
+fn read_along(socket: u64, news: std.sync.Channel<str>) needs { Http } {
     let whole = std.bytes.Bytes.new()
     let part: Vec<u8> = Vec.filled(16384, 0)
     loop {
         let (got, kind) = (0u32, 0u32)
         if Http.listen(socket, mut part, 16384, mut got, mut kind) != 0 || kind == 4 { break }
         whole.push_bytes(part.slice(0, got.to_u64()))
-        // 3 is a piece of a longer text.
-        if kind == 3 { if whole.len() > 1000000 { break }; continue }
+        // WinHTTP fragments are 1 for binary JSON and 3 for UTF-8 text.
+        if kind == 1 || kind == 3 { if whole.len() > 1000000 { break }; continue }
         let _ = news.send(whole.to_str() ?? "")
         whole.clear()
     }

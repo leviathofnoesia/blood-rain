@@ -1,0 +1,86 @@
+/// The VM has no ambient capabilities. All desktop access crosses this host.
+namespace blood_rain.app
+
+struct ScriptState {
+    room: blood_rain.win.Room = blood_rain.win.Room {}
+    enabled: bool
+    window: u64
+    deadline: u64
+    last_input: u64 = 0
+    calls: u64 = 0
+    actions: u64 = 0
+    decisions: u64 = 0
+    stopped: bool = false
+    frame: Option<blood_rain.win.Sight> = .None
+}
+
+@derive(std.Json)
+struct ScriptResult { value: str, logs: Vec<str>, actions: u64, decisions: u64, error: str }
+
+priv const PROGRAM: str = r#"
+const invoke = (op, args={}) => JSON.parse(__rain(op, JSON.stringify(args)));
+const desktop = Object.freeze({
+  look: () => invoke("look"),
+  pixel: (x,y) => invoke("pixel",{x,y}),
+  wait: ms => invoke("wait",{ms}),
+  click: (target,button="left") => invoke("click",{target,button}),
+  type: (target,text,replace=false) => invoke("type",{target,text,replace}),
+  key: chord => invoke("key",{chord}),
+  scroll: notches => invoke("scroll",{notches}),
+  drag: (from,to) => invoke("drag",{from,to}),
+  waitFor: (name,attempts=6) => invoke("waitFor",{name,attempts}),
+  run: steps => invoke("run",{steps})
+});
+const d1 = Object.freeze({
+  box: instructions => invoke("box",{instructions}),
+  ask: instructions => invoke("ask",{instructions})
+});
+const main = () => {
+"#
+
+layer RainHost(held: std.sync.Shared<std.sync.Mutex<ScriptState>>): ps.Host needs { Paper, Senses } {
+    fn call(name: str, args: Vec<ps.Value>) -> ps.Return {
+        if name != "__rain" || args.len() != 2 { return .Fail { failure: ps.failure("InvalidCall", "Expected operation and arguments.") } }
+        held.with_mutex(|mut s: ScriptState| -> ps.Return {
+            let op = args[0].text() ?? ""
+            let raw = args[1].text() ?? ""
+            match s.invoke(op, raw) {
+                .Ok(value) => .Value { value: ps.str(value) }
+                .Err(reason) => { s.stopped = true; .Fail { failure: ps.failure("DesktopError", reason) } }
+            }
+        })
+    }
+    fn decide(_d: ps.Decision) -> ps.Verdict { .Allow }
+    fn derive(_d: ps.Derivation) -> ps.Derived { .Allow }
+    fn resolve(_ns: str, _path: Vec<str>) -> ps.Resolved { .Missing { failure: ps.failure("NotFound", "No external bindings.") } }
+    fn module(_name: str) -> ps.ModuleSource { .Missing { failure: ps.failure("ModuleNotFound", "Imports are disabled.") } }
+    fn fetch(_req: ps.FetchRequest) -> ps.FetchResponse { .Unhandled }
+}
+
+fn evaluate(held: std.sync.Shared<std.sync.Mutex<ScriptState>>, code: str, input: str, enabled: bool, room: blood_rain.win.Room) -> ScriptResult needs { Paper, Senses, ps.Host, ps.Secrets } {
+    let empty = ScriptResult { value: "null", logs: [], actions: 0, decisions: 0, error: "" }
+    if code.len() > 65536 || input.len() > 131072 { return ScriptResult { error: "Program or arguments too large.", ..empty } }
+    let spec = ps.RunSpec {
+        globals: [.HostFn { name: "__rain" }, .Value { name: "__input", value: ps.str(input) }]
+        typescript: true
+        limits: ps.Limits { timeout_ms: .Some(30000), max_steps: .Some(500000), max_heap_bytes: .Some(67108864), max_output_bytes: .Some(65536), max_result_bytes: .Some(524288), max_source_bytes: .Some(70000), slice_ms: .None, max_array_length: .Some(65536), max_value_depth: .Some(64) }
+        ..ps.run_spec_default()
+    }
+    let initial = ScriptState.begin(enabled, room)
+    held.with_mutex(|mut s: ScriptState| { s = initial.clone() })
+    let outcome = ps.run_pure(spec, ps.Script { name: "rain.ts", code: "const args = JSON.parse(__input);\n$PROGRAM\n$code\n};\nJSON.stringify(main() ?? null)" })
+    let result = held.with_mutex(|mut s: ScriptState| -> ScriptResult {
+        s.frame = .None
+        s.enabled = false
+        let value = "null"
+        let error = ""
+        match outcome.result {
+            .Done { value: v } => value = v.text() ?? "null"
+            .Failed { error: e } => error = e.message.clone()
+        }
+        if s.stopped && error.is_empty() { error = "Desktop operation stopped." }
+        if value.len() > 524288 { error = "Result exceeds 512 KiB."; value = "null" }
+        ScriptResult { value, logs: outcome.logs.clone(), actions: s.actions, decisions: s.decisions, error }
+    })
+    result
+}

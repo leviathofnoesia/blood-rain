@@ -1,0 +1,68 @@
+namespace blood_rain.app
+
+struct Scene { at: u64, note: str }
+struct Shield { asking: u64, scenes: Vec<Scene> }
+
+fn Shield.new() -> Shield { Shield { asking: 0, scenes: Vec.new() } }
+
+fn Desk.end_share(mut d: Desk, flags: Flags) {
+    flags.sharing.store(0, .Release)
+    flags.ready.store(0, .Release)
+    d.overlay.sharing = 0
+    d.shield = Shield.new()
+}
+
+fn Desk.toggle_shield(mut d: Desk, w: Wires, flags: Flags) needs { blood_rain.win.Win32 } {
+    if d.overlay.sharing != 0 {
+        d.end_share(flags)
+        d.overlay.say("Live sharing stopped. Standard window requests still work.")
+        return
+    }
+    if d.shield.asking != 0 { return }
+    if d.shell.session.is_busy() || !d.shell.session.orders.is_empty() || d.overlay.ears {
+        d.overlay.say("Stop listening and finish active tasks before sharing.")
+        return
+    }
+    d.shield.asking = blood_rain.win.Win32.ticks()
+    let _ = w.stream.send(.Ask { id: d.shield.asking })
+}
+
+fn Desk.update_shield(mut d: Desk, w: Wires, flags: Flags) needs { blood_rain.win.Win32 } {
+    let now = blood_rain.win.Win32.ticks()
+    if !d.shell.session.on || (d.overlay.sharing != 0 && now >= d.overlay.sharing) {
+        if d.overlay.sharing != 0 { d.end_share(flags); d.overlay.say("Live sharing ended.") }
+    }
+    while !d.shield.scenes.is_empty() && d.shield.scenes[0].at + 15000 <= now {
+        let _ = d.shield.scenes.remove(0) catch { std.NotFound => return }
+    }
+    while w.notices.try_recv() is .Ok(message) {
+        match move message {
+            .Spent { bill } => d.overlay.meter.add(bill)
+            .Consent { id, yes } => {
+                if id != d.shield.asking || id == 0 { continue }
+                d.shield.asking = 0
+                if !yes || d.shell.session.is_busy() || !d.shell.session.orders.is_empty() || d.overlay.ears { continue }
+                if !d.shell.session.on { d.tell(.On) }
+                d.overlay.sharing = now + w.minutes * 60000
+                d.overlay.live_mic = w.microphone
+                flags.sharing.store(d.overlay.sharing, .Release)
+                if w.google { let _ = w.stream.send(.Start { until: d.overlay.sharing }) }
+                else { flags.ready.store(d.overlay.sharing, .Release) }
+                d.overlay.say("Live sharing on. Press the red shield to stop.")
+            }
+            .Scene { until, at, note } => {
+                if until != d.overlay.sharing || now >= until { continue }
+                if note.is_empty() {
+                    d.end_share(flags)
+                    d.overlay.say("Live sharing stopped. Check the live model, key, connection and microphone.")
+                    continue
+                }
+                if at + 15000 > now {
+                    if d.shield.scenes.len() >= 3 { let _ = d.shield.scenes.remove(0) catch { std.NotFound => return } }
+                    d.shield.scenes.push(Scene { at, note: move note })
+                }
+                if !w.google { flags.ready.store(until, .Release) }
+            }
+        }
+    }
+}

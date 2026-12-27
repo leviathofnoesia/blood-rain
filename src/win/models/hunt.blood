@@ -4,7 +4,7 @@ namespace blood_rain.win
 /// The thing that one order looks for. `asked` is the picture the model had last, and `asked_at` when that was or when its answer came. While it is `waiting`, the model has it.
 /// `at` is where it last was, `moving` if it moved while the model thought, and `told` when an order last heard of it.
 /// `fooled` counts the duds since the words of the order were last put to the test.
-pub struct Hunt { order: u64, asked: Option<blood_rain.Picture>, asked_at: u64, waiting: bool, at: Option<blood_rain.Patch>, told: u64, again: bool, ok: bool, moving: bool, duds: Vec<Dud>, proofs: Vec<Proof>, fooled: u64 }
+pub struct Hunt { usual: Usual, order: u64, asked: Option<blood_rain.Picture>, asked_at: u64, waiting: bool, at: Option<blood_rain.Patch>, told: u64, again: bool, ok: bool, moving: bool, duds: Vec<Dud>, proofs: Vec<Proof>, fooled: u64 }
 
 /// A thing that went away after our click, so it was the right one.
 pub struct Proof { picture: blood_rain.Picture, thing: blood_rain.Patch }
@@ -20,7 +20,7 @@ priv const DUD_MS: u64 = 2000
 /// If there is no other one, it was right, and gets another click this long after the last one.
 priv const ONLY_MS: u64 = 500
 
-pub fn Hunt.new(order: u64) -> Hunt { Hunt { order, asked: .None, asked_at: 0, waiting: false, at: .None, told: 0, again: false, ok: true, moving: false, duds: [], proofs: [], fooled: 0 } }
+pub fn Hunt.new(order: u64) -> Hunt { Hunt { usual: Usual.new(), order, asked: .None, asked_at: 0, waiting: false, at: .None, told: 0, again: false, ok: true, moving: false, duds: [], proofs: [], fooled: 0 } }
 
 /// A thing that is still at its place is not reported again before this, and after trouble the model is asked a bit later.
 priv const STILL_MS: u64 = 200

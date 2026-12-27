@@ -30,7 +30,7 @@ priv fn run_setup(mut s: SetupState, work: |SetupState| -> str) needs { std.Unsa
     r.set_idle_wait_ms(8)
     // The window must show that it works before the work holds it up for a second.
     let drawn: u32 = 0
-    let kind = standing(460.0)
+    let kind = standing(452.0)
     let title = if s.removing { "Remove Blood Rain" } else { "Install Blood Rain" }
     let dressed = false
     loop {
@@ -75,26 +75,31 @@ priv fn SetupState.draw(s: SetupState, mut v: ui.View<SetupMsg>) {
         .Done => if s.removing { "Blood Rain is gone" } else { "Blood Rain is installed" }
         .Failed { .. } => "That did not work"
     }
-    page(mut v, s.beat, title, |mut v| match s.stage {
+    flow(mut v, s.beat, title, |mut v| match s.stage {
         .Ask => {
-            let what = if s.removing { "This takes the program away from this PC." } else if s.old == blood_rain.VERSION { "This version is installed already. You can install it again. Your settings stay." } else if updating { "You have version ${s.old}. This is version ${blood_rain.VERSION}. Your settings stay." } else { "An app that uses your computer for you. You say or type what you want." }
-            v.text_box("what", what, .Fill, .Fixed(44.0), v.style(words_style(15.0, false, false)))
-            if s.removing { ui.kit.switch(mut v, "all", "Also delete my settings and the 4 GB model", s.all, .All, .Dark) } else {
-                ui.kit.switch(mut v, "desktop", "Put it on the desktop", s.desktop, .Desktop, .Dark)
-                ui.kit.switch(mut v, "startup", "Start it together with Windows", s.startup, .Startup, .Dark)
+            let what = if s.removing { "This removes Blood Rain from this PC." } else if s.old == blood_rain.VERSION { "This version is installed already. You can install it again. Your settings stay." } else if updating { "You have version ${s.old}. This is version ${blood_rain.VERSION}. Your settings stay." } else { "An app that uses your computer for you. You say or type what you want." }
+            v.text_box("what", what, .Fill, .Hug, v.style(words_style(15.0, false, false)))
+            let group = switch_group(mut v, s.beat.theme)
+            v.col("preferences", group) { mut v =>
+                if s.removing { ui.kit.switch(mut v, "all", "Delete settings and the 4 GB model", s.all, .All, .Dark) } else {
+                    ui.kit.switch(mut v, "desktop", "Create a desktop shortcut", s.desktop, .Desktop, .Dark)
+                    divider(mut v)
+                    ui.kit.switch(mut v, "startup", "Start with Windows", s.startup, .Startup, .Dark)
+                }
             }
-            big(mut v, "go", if s.removing { "Remove" } else if updating { "Update" } else { "Install" }, true, .Go)
-            if s.removing { big(mut v, "close", "Keep it", false, .Close) } else { v.text_box("where", "Version ${blood_rain.VERSION}. Only for you, so no administrator is needed.", .Fill, .Fixed(24.0), v.style(words_style(13.0, false, true))) }
+            if s.removing { actions(mut v, s.beat.theme, "Keep Blood Rain", .Close, "Remove", .Go) } else {
+                big(mut v, s.beat.theme, "go", if updating { "Update" } else { "Install" }, true, .Go)
+                v.text_box("where", "Version ${blood_rain.VERSION}. Installs for your Windows account only.", .Fill, .Hug, v.style(words_style(13.0, false, true)))
+            }
         }
-        .Working => v.text_box("what", if s.removing { "Removing the files" } else { "Copying the files" }, .Fill, .Fixed(48.0), v.style(words_style(15.0, false, false)))
+        .Working => v.text_box("what", if s.removing { "Removing the files" } else { "Copying the files" }, .Fill, .Hug, v.style(words_style(15.0, false, false)))
         .Done => {
-            v.text_box("what", if s.removing { "Thank you for trying it." } else if updating { "Your settings are still there." } else { "Next you choose who thinks for you. You find Blood Rain in the Start menu." }, .Fill, .Fixed(48.0), v.style(words_style(15.0, false, false)))
-            if s.removing { big(mut v, "close", "Close", true, .Close) } else { big(mut v, "open", "Open Blood Rain", true, .Open); big(mut v, "close", "Later", false, .Close) }
+            v.text_box("what", if s.removing { "Thank you for trying it." } else if updating { "Your settings are still there." } else { "Open Blood Rain to choose a provider. You can also find it in the Start menu." }, .Fill, .Hug, v.style(words_style(15.0, false, false)))
+            if s.removing { big(mut v, s.beat.theme, "close", "Close", true, .Close) } else { actions(mut v, s.beat.theme, "Later", .Close, "Open Blood Rain", .Open) }
         }
         .Failed { why } => {
-            v.text_box("why", why, .Fill, .Fixed(72.0), v.style(words_style(15.0, false, false)))
-            big(mut v, "go", "Try again", true, .Go)
-            big(mut v, "close", "Close", false, .Close)
+            v.text_box("why", why, .Fill, .Hug, v.style(words_style(15.0, false, false)))
+            actions(mut v, s.beat.theme, "Close", .Close, "Try again", .Go)
         }
     })
 }

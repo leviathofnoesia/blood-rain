@@ -23,15 +23,16 @@ fn Session.expire(mut c: Session, now: u64, mut out: Vec<Effect>) {
         }
         .Free => {
             if c.screen.is_none() { if !c.rest && now >= c.since + SEE_MS { c.give_up("I cannot see the screen.", mut out) } }
-            else if c.settling { if now >= c.since + CHANGE_MS { c.settling = false; if c.thought.queue.is_empty() || !c.thought.ran { c.miss(.NoChange, mut out) } } }
+            else if c.settling { if now >= c.since + CHANGE_MS { c.settling = false; if c.thought.queue.is_empty() || !c.thought.ran { c.miss(now, .NoChange, mut out) } } }
             // The sentence never ended.
             else if c.early { if now >= c.since + APPROVE_MS { c.early = false; c.drop_thought(mut out); c.rest = true; out.push(.Rest { text: "" }) } }
-            else if !c.thought.queue.is_empty() && now >= c.since + SETTLE_MS { c.miss(.Mismatch, mut out) }
+            else if !c.thought.queue.is_empty() && now >= c.since + SETTLE_MS { c.miss(now, .Mismatch, mut out) }
         }
     }
 }
 
 fn Session.words(mut c: Session, now: u64, early: bool, same: bool, typed: bool, mut out: Vec<Effect>) {
+    c.clicks.clear()
     if typed && c.hands == .Yours { c.hands = .Free; c.look(now, mut out) }
     c.thinks = 0
     c.misses = 0
@@ -48,6 +49,7 @@ fn Session.words(mut c: Session, now: u64, early: bool, same: bool, typed: bool,
 }
 
 fn Session.touch(mut c: Session, now: u64, mut out: Vec<Effect>) {
+    c.clicks.clear()
     if c.hands != .Yours {
         if !c.rest { c.unfinished = true }
         if c.hands == .Acting { out.push(.Halt) }
@@ -62,6 +64,7 @@ fn Session.touch(mut c: Session, now: u64, mut out: Vec<Effect>) {
 
 /// Hands off, and forget everything, standing orders too.
 fn Session.quiet(mut c: Session, mut out: Vec<Effect>) {
+    c.clicks.clear()
     if c.hands == .Acting { out.push(.Halt) }
     if c.hands == .Asking { out.push(.Hide) }
     c.hands = .Free
@@ -83,11 +86,20 @@ fn Session.drop_thought(mut c: Session, mut out: Vec<Effect>) {
 }
 
 /// Throws the plan away and asks again. Gives up after `MAX_MISSES` without progress.
-fn Session.miss(mut c: Session, why: Why, mut out: Vec<Effect>) {
+fn Session.miss(mut c: Session, now: u64, why: Why, mut out: Vec<Effect>) {
     if why == .Mismatch && !c.thought.queue.is_empty() { out.push(.Note { text: "This did not run, because its target is not there, is there twice, or has moved: ${c.thought.queue[0].in_words(.None)}" }) }
+    let refresh = why == .Mismatch && !c.thought.queue.is_empty()
+    let reason = match why {
+        .Missed => "Windows did not accept the input."
+        .NoChange => "The screen did not change after the action."
+        _ => if c.thought.garbled { "The model kept sending an invalid action." } else { "I could not find a unique, stable target on screen." }
+    }
     c.drop_thought(mut out)
     c.misses += 1
-    if c.misses >= MAX_MISSES { c.give_up("I got stuck.", mut out) } else { c.want = .Some(why); c.rest = false }
+    if c.misses >= MAX_MISSES { c.give_up(reason, mut out); return }
+    c.want = .Some(why)
+    c.rest = false
+    if refresh { c.look(now, mut out) }
 }
 
 /// A no ends the plan, but the session and its orders go on.

@@ -1,0 +1,22 @@
+/// Parse the entire group before sending any order. A track call can only draw labels.
+namespace blood_rain
+
+pub fn tracks(args: str, view: View) -> Option<Vec<Order>> {
+    let v = parsed(args)?
+    let targets = v.get_view("targets")?
+    if targets.len() < 2 || targets.len() > MAX_ORDERS { return .None }
+    let orders: Vec<Order> = []
+    for i in 0..targets.len() {
+        let item = targets.at_view(i)?
+        let label = std.text.trim(item.get_view("label")?.as_str()?)
+        let what = std.text.trim(item.get_view("what")?.as_str()?)
+        if label.is_empty() || label.len() > 80 || what.is_empty() || what.len() > 256 { return .None }
+        for old in orders {
+            if std.text.lower(old.name) == std.text.lower(label) { return .None }
+        }
+        let task: Task = .Label { text: label.clone(), colour: 0xFFFFFF, size: text_size(view, 18) }
+        let when: When = .Sight { thing: .Meant { words: [what.clone()] } }
+        orders.push(Order { name: label.clone(), when: move when, task: move task, times: 0 })
+    }
+    .Some(move orders)
+}

@@ -11,7 +11,6 @@ fn plan_body(m: Model, rules: str, words: str, pictures: Vec<Vec<u8>>) -> str {
     out.push("\"instructions\":${std.json.encode(rules)},\"tools\":[{\"type\":\"namespace\",\"name\":\"screen\",\"description\":\"All that you can do for the person.\",\"tools\":${flat_tools(m.helped)}}],")
     out.push("\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":${std.json.encode(words)}}")
     for i in 0..pictures.len() {
-        if i == 1 { out.push(",{\"type\":\"input_text\",\"text\":${std.json.encode(DESK_HELP)}}") }
         out.push(",{\"type\":\"input_image\",\"image_url\":\"data:image/jpeg;base64,")
         std.enc.push_base64(mut out, pictures[i], pictures[i].len(), .Standard)
         out.push("\"}")
@@ -93,24 +92,57 @@ fn words_in(v: std.json.Value) -> str {
 
 /// The usual model for this account: a Luna, because it is quick, or else the first one that OpenAI shows.
 fn usual_model(m: Model) -> str needs { Vault } {
-    let ask = Model.on_plan("")
+    if available_models(m) is .Ok(names) { return preferred(names) }
+    USUAL
+}
+
+fn preferred(names: Vec<str>) -> str {
+    for name in names { if name.contains("luna") { return name.clone() } }
+    if names.is_empty() { USUAL } else { names[0].clone() }
+}
+
+fn available_models(m: Model) -> Result<Vec<str>, str> needs { Vault } {
+    let ask = m.clone()
+    if m.is_plan() {
+        ask = Model.on_plan("")
+        ask.key = match plan_key("") { .Ok(k) => move k, .Err(why) => return .Err(why) }
+    } else {
+        ask.name = "list"
+        let why = ask.problem()
+        if !why.is_empty() { return .Err(why) }
+    }
     ask.route = "/models"
-    ask.key = match plan_key("") { .Ok(k) => move k, .Err(_) => return USUAL }
-    let .Some(wire) = Wire.open(ask) else { return USUAL }
+    ask.patience_ms = 8000
+    let .Some(wire) = Wire.open(ask) else { return .Err("Cannot connect to the model server.") }
     let got = wire.ask(ask, "", [])
     wire.close()
-    let .Ok(x) = move got else { return USUAL }
-    let v = std.json.Value.parse(x.1) catch { std.json.Bad { .. } => return USUAL }
-    let .Some(list) = v.get_view("models") else { return USUAL }
-    let first = ""
+    let (status, text) = match move got { .Ok(x) => move x, .Err(why) => return .Err("The server $why.") }
+    if status != 200 { return .Err(if m.is_plan() { plan_refusal(status, text) } else { "Cannot list models ($status). Enter a model ID instead." }) }
+    let missing = "No models listed. Try again or enter a model ID."
+    let v = std.json.Value.parse(text) catch { std.json.Bad { .. } => return .Err(missing) }
+    let .Some(list) = v.get_view(if m.is_plan() { "models" } else { "data" }) else { return .Err(missing) }
+    let names: Vec<str> = Vec.new()
     for i in 0..list.len() {
         let .Some(one) = list.at_view(i) else { continue }
-        if text_of(one, "visibility") != "list" { continue }
-        let slug = text_of(one, "slug")
-        if slug.contains("luna") { return slug }
-        if first.is_empty() { first = move slug }
+        if m.is_plan() && text_of(one, "visibility") != "list" { continue }
+        let id = text_of(one, if m.is_plan() { "slug" } else { "id" })
+        if valid_id(id) && !names.contains(id) { names.push(move id) }
     }
-    if first.is_empty() { USUAL } else { first }
+    if names.is_empty() { .Err(missing) } else { .Ok(move names) }
+}
+
+fn valid_id(id: str) -> bool { !id.is_empty() && !id.contains("\r") && !id.contains("\n") }
+
+fn check_selection(source: Model, id: str) -> str needs { Vault } {
+    let m = source.clone()
+    m.name = id.clone()
+    m.patience_ms = 15000
+    if m.is_plan() {
+        if id.is_empty() { m.name = usual_model(m) }
+        return try_plan(m)
+    }
+    let why = m.problem()
+    if why.is_empty() { check_tools(m) } else { why }
 }
 priv const USUAL: str = "gpt-6-luna"
 

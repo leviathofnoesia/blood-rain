@@ -2,7 +2,12 @@
 namespace blood_rain.win
 
 pub shareable extern service Tray {
+    @c_symbol("blood_rain_tray_proc") fn callback() -> std.ffi.CFn<u64>;
+    fn previous(proc: u64, window: u64, msg: u32, w: u64, l: u64) -> i64 = "CallWindowProcW";
+    fn queue(window: u64, msg: u32, w: u64, l: u64) -> i32 = "PostMessageW";
     fn icon(how: u32, @ptr about: [u32]) -> i32 = "Shell_NotifyIconW";
+    fn make(module: u64, w: i32, h: i32, planes: u8, bits: u8, @ptr mask: [u8], @ptr image: [u32]) -> u64 = "CreateIcon";
+    fn release(icon: u64) -> i32 = "DestroyIcon";
     fn load(module: u64, id: u64) -> u64 = "LoadIconW";
     fn menu() -> u64 = "CreatePopupMenu";
     fn add(menu: u64, flags: u32, id: u64, @ptr text: [u16]) -> i32 = "AppendMenuW";
@@ -14,19 +19,57 @@ priv const HOME: str = "Blood Rain at home"
 /// The messages of our window: from the icon, and from another start of this program.
 priv const ICON: u32 = 0x8001
 priv const FROM_US: u32 = 0x8002
+priv const TRAY_CLICK: u32 = 0x8003
 priv const END: u64 = 1
 priv const AGAIN: u64 = 2
+
+/// Direct notifications bypass PeekMessage. Queue them for the desk instead of
+/// entering a popup while Windows is still delivering the notification.
+@c_fn("blood_rain_tray_proc")
+fn tray_proc(window: u64, msg: u32, w: u64, l: u64) -> i64 {
+    provide { std.Unsafe } { provide { Win32, Tray } {
+        if msg == ICON {
+            let _ = Tray.queue(window, TRAY_CLICK, w, l)
+            return 0
+        }
+        Tray.previous(Win32.look_of(window, -21), window, msg, w, l)
+    } }
+}
 
 /// Shows the drop next to the clock. `keys` start a session.
 pub fn Overlay.move_in(mut o: Overlay, keys: str) needs { Win32, Ui, Tray } {
     o.home = Ui.create(0x80, wide("STATIC"), wide(HOME), 0x80000000, 0, 0, 1, 1, 0, 0, 0, 0)
-    let _ = Tray.icon(0, about_icon(o.home, "Blood Rain\nStart with $keys"))
+    // Preserve the STATIC window procedure in GWLP_USERDATA before subclassing.
+    let _ = Ui.style(o.home, -21, Win32.look_of(o.home, -4))
+    let _ = Ui.style(o.home, -4, std.ffi.CFn.raw(Tray.callback()))
+    let drop = themed_icon(o.theme)
+    defer { if drop != 0 { let _ = Tray.release(drop) } }
+    let _ = Tray.icon(0, about_icon(o.home, drop, "Blood Rain\nStart with $keys\nDouble-click for Settings, right-click for menu"))
+}
+
+priv fn themed_icon(theme: u64) -> u64 needs { Win32, Tray } {
+    if theme == 0 { return 0 }
+    let p = palette(theme)
+    let image: [u32; 1024] = [0; 1024]
+    let mask: [u8; 128] = [0; 128]
+    for y in 1..31i32 {
+        for x in 0..32i32 {
+            let dx = x * 2 - 31
+            let dy = y * 2 - 39
+            let width = if y < 15 { y * 3 / 2 } else { 22 }
+            if dx * dx <= width * width && (y < 15 || dx * dx + dy * dy <= 484) {
+                let gloss = dx < -5 && dx > -13 && y > 13 && y < 21
+                image[(y * 32 + x).to_u64()] = 0xFF000000 | if gloss { p.light } else if dx < 2 { p.edge } else { p.hover }
+            }
+        }
+    }
+    Tray.make(Win32.module(0), 32, 32, 1, 32, mask, image)
 }
 
 /// Not Windows' own struct, but its 976 bytes: the handles are cut in halves, and the text begins at 40.
-priv fn about_icon(window: u64, tip: str) -> [u32; 244] needs { Win32, Tray } {
+priv fn about_icon(window: u64, drop: u64, tip: str) -> [u32; 244] needs { Win32, Tray } {
     let out: [u32; 244] = [0; 244]
-    let own = Tray.load(Win32.module(0), 1)
+    let own = if drop == 0 { Tray.load(Win32.module(0), 1) } else { drop }
     let icon = if own == 0 { Tray.load(0, 32512) } else { own }
     for (i, v) in [(0u64, 976u64), (2, window & 0xFFFFFFFF), (3, window >> 32), (4, 1), (5, 7), (6, ICON.to_u64()), (8, icon & 0xFFFFFFFF), (9, icon >> 32)] { out[i] = v.to_u32() }
     let text = wide(tip)
@@ -36,26 +79,53 @@ priv fn about_icon(window: u64, tip: str) -> [u32; 244] needs { Win32, Tray } {
 
 pub fn Overlay.move_out(mut o: Overlay) needs { Win32, Ui, Tray } {
     if o.home == 0 { return }
-    let _ = Tray.icon(2, about_icon(o.home, ""))
+    let _ = Tray.icon(2, about_icon(o.home, 0, ""))
     let _ = Ui.destroy(o.home)
     o.home = 0
 }
 
 /// What a message to our window means.
-fn Overlay.read_home(o: Overlay, m: Msg) -> Option<Press> needs { Win32, Ui, Tray } {
+fn Overlay.read_home(mut o: Overlay, m: Msg) -> Option<Press> needs { Win32, Ui, Tray } {
     if m.message == FROM_US { return if m.wparam == END { .Some(.Quit) } else if m.wparam == AGAIN { .Some(.Again) } else { .None } }
-    if m.message != ICON { return .None }
-    if m.lparam == 0x202 { return .Some(.Settings) }
-    if m.lparam != 0x205 { return .None }
+    if m.message != ICON && m.message != TRAY_CLICK { return .None }
+    let event = m.lparam & 0xFFFF
+    if event == 0x203 || event == 0x401 { return .Some(.Settings) }
+    if event == 0x205 || event == 0x7B { return o.popup() }
+    .None
+}
+
+fn Overlay.popup(mut o: Overlay) -> Option<Press> needs { Win32, Ui, Tray } {
     let menu = Tray.menu()
     defer { let _ = Tray.drop(menu) }
-    for (id, name) in [(1u64, "Tell it what to do"), (2, "Settings"), (4, "What it can do"), (0, ""), (3, "Quit Blood Rain")] { let _ = Tray.add(menu, if id == 0 { 0x800 } else { 0 }, id, wide(name)) }
+    let _ = Tray.add(menu, 0, 2, wide("Settings"))
+    let _ = Tray.add(menu, 0, 9, wide("Control room"))
+    let _ = Tray.add(menu, 0, 4, wide(if o.sharing != 0 { "Stop live sharing" } else { "Bloody Shield..." }))
+    let _ = Tray.add(menu, 0x800, 0, wide(""))
+    let _ = Tray.add(menu, if o.meter.visible { 8 } else { 0 }, 5, wide("Show thinker meter"))
+    if o.meter.visible {
+        let m = o.meter
+        let _ = Tray.add(menu, 1, 0, wide("${m.model}  /  ${m.calls} calls, ${m.frames} snapshots"))
+        let _ = Tray.add(menu, 1, 0, wide("${m.exact} reported, ${m.calls - m.exact} estimated or incomplete"))
+        let _ = Tray.add(menu, 1, 0, wide(m.tokens()))
+        let _ = Tray.add(menu, 1, 0, wide(m.cost()))
+        let _ = Tray.add(menu, 1, 0, wide(m.progress()))
+        let _ = Tray.add(menu, 0, 6, wide("Change budget to ${m.next_target()} tokens"))
+        let _ = Tray.add(menu, 0, 7, wide("Reset counters"))
+        if m.plan { let _ = Tray.add(menu, 0, 8, wide("View ChatGPT limits")) }
+    }
+    let _ = Tray.add(menu, 0x800, 0, wide(""))
+    let _ = Tray.add(menu, 0, 3, wide("Close Blood Rain"))
     let at = Point { x: 0, y: 0 }
     let _ = Win32.cursor(mut at)
     // Without this the menu would stay open after a click somewhere else.
     let _ = Ui.front(o.home)
     let picked = Tray.pick(menu, 0x182, at.x, at.y, 0, o.home, 0)
-    if picked == 1 { .Some(.Open) } else if picked == 2 { .Some(.Settings) } else if picked == 4 { .Some(.Tour) } else if picked == 3 { .Some(.Quit) } else { .None }
+    if picked == 5 { o.meter.visible = !o.meter.visible }
+    if picked == 6 { o.meter.target = o.meter.next_target() }
+    if picked == 7 { o.meter.reset() }
+    if picked == 8 { browse(USAGE_PAGE) }
+    if picked == 9 { return .Some(.Room) }
+    if picked == 4 { .Some(.Shield) } else if picked == 2 { .Some(.Settings) } else if picked == 3 { .Some(.Quit) } else { .None }
 }
 
 priv fn running_home() -> u64 needs { Shelf } { Shelf.find(wide("STATIC"), wide(HOME)) }

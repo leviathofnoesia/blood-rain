@@ -2,45 +2,61 @@
 /// Sizes are in pixels of a normal screen and grow with its scale.
 namespace blood_rain.win
 
-priv const WIDE: i32 = 480
-priv const PAD: i32 = 12
-priv const GAP: i32 = 10
+priv const WIDE: i32 = 496
+priv const PAD: i32 = 16
+priv const GAP: i32 = 12
 
 /// Brings the panel up to date. Cheap when nothing changed, so call it on every pass.
 pub fn Overlay.draw(mut o: Overlay) needs { std.sys.Fs, Win32, Gdi, Paint, Ui } {
+    if o.field_until != 0 && (!o.live || Win32.ticks() >= o.field_until) {
+        let _ = Ui.show(o.field_hint, 0)
+        o.field_until = 0
+    }
     if o.until != 0 && Win32.ticks() >= o.until { o.text = ""; o.until = 0 }
     let work = work_area(if o.typing { o.back } else { Win32.foreground() })
     let now = "${o.live} ${o.ears} ${o.typing} ${work.left} ${work.top} ${work.right} ${o.status} ${o.text}"
     if now == o.seen { return }
+    let started = o.live && o.look.is_none()
     o.seen = move now
     o.spots.clear()
-    if !o.live { o.look = .None; let _ = Ui.show(o.panel, 0); return }
+    if !o.live && o.stop_bound { let _ = Ui.drop_hotkey(0, 4); o.stop_bound = false }
+    if started && !o.stop_bound && o.bindings[7].code != 0 {
+        o.stop_bound = Ui.hotkey(0, 4, o.bindings[7].mods, o.bindings[7].code) != 0
+        if !o.stop_bound { o.say("Stop shortcut unavailable. Press Esc twice.") }
+    }
+    if !o.live { o.arrow.hide(); o.look = .None; let _ = Ui.show(o.panel, 0); return }
 
     let dpi = std.num.max(Ui.dpi(o.panel), 96).to_i32()
     let (pad, gap) = (PAD * dpi / 96, GAP * dpi / 96)
     let (body, strong, small) = (font(16 * dpi / 96, false), font(14 * dpi / 96, true), font(12 * dpi / 96, false))
     let most = WIDE * dpi / 96 - pad * 2
-    let (sw, sh) = o.letters.measure(o.status, strong, most - 90 * dpi / 96)
+    let (sw, sh) = o.letters.measure(o.status, strong, most - 126 * dpi / 96)
     let (bw, bh) = o.letters.measure("Stop", small, most)
     let button = bw + gap * 2
-    let drop = 10 * dpi / 96
+    let drop = 24 * dpi / 96
     let (tw, th) = o.letters.measure(o.text, body, most)
     let top_row = drop + gap + sw + gap * 2 + button
-    let inner = if o.typing { most } else { std.num.max(top_row, tw) }
-    let field = 34 * dpi / 96
-    let row = std.num.max(sh, bh + gap)
+    let inner = if o.typing || o.meter.visible { most } else { std.num.max(top_row, tw) }
+    let field = 40 * dpi / 96
+    let row = std.num.max(sh, bh + gap + 4 * dpi / 96)
     let limit = o.text.contains(USAGE_OVER)
-    let h = pad * 2 + row + (if o.text.is_empty() { 0 } else { gap + th }) + (if limit { gap + field } else { 0 }) + (if o.typing { gap * 2 + field * 2 } else { 0 })
+    let meter_h = if o.meter.visible { 84 * dpi / 96 } else { 0 }
+    let h = pad * 2 + row + meter_h + (if o.text.is_empty() { 0 } else { gap + th }) + (if limit { gap + field } else { 0 }) + (if o.typing { gap * 2 + field * 2 } else { 0 })
     let w = inner + pad * 2
+    o.spots.push(Spot2 { button: .Shield, r: Rect { left: 0, top: 0, right: pad + drop + gap, bottom: pad + row } })
     let c = Canvas.new(w, h)
-    c.fill(Rect { left: 0, top: 0, right: w, bottom: h }, 14 * dpi / 96, DARK)
+    c.fill(Rect { left: 0, top: 0, right: w, bottom: h }, 14 * dpi / 96, 0xF2000000 | palette(o.theme).night)
     c.outline(Rect { left: 1, top: 1, right: w - 1, bottom: h - 1 }, 14 * dpi / 96, LINE, 1.0)
-    o.letters.write(mut c.sheet, o.status, strong, pad + drop + gap, pad + (row - sh) / 2, sw, WHITE)
+    o.letters.write(mut c.sheet, o.status, strong, pad + drop + gap, pad + (row - sh) / 2, sw, if busy_label(o.status) && !o.calm { SOFT } else { WHITE })
     let stop = Rect { left: w - pad - button, top: pad, right: w - pad, bottom: pad + row }
     c.fill(stop, 8 * dpi / 96, KEY)
     o.letters.write(mut c.sheet, "Stop", small, stop.left + gap, stop.top + (row - bh) / 2, bw, WHITE)
     o.spots.push(Spot2 { button: .Stop, r: stop })
     let y = pad + row
+    if o.meter.visible {
+        o.draw_meter(mut c, pad, inner, y, dpi)
+        y += meter_h
+    }
     if !o.text.is_empty() {
         o.letters.write(mut c.sheet, o.text, body, pad, y + gap, inner, WHITE)
         y += gap + th
@@ -61,21 +77,25 @@ pub fn Overlay.draw(mut o: Overlay) needs { std.sys.Fs, Win32, Gdi, Paint, Ui } 
         let line = 22 * dpi / 96
         edit_at = Rect { left: at.x + pad + gap, top: at.y + y + (field - line) / 2, right: at.x + w - pad - gap, bottom: at.y + y + (field + line) / 2 }
         y += field + gap
+        let space = 8 * dpi / 96
+        let cell = (inner - 3 * space) / 4
         let x = pad
-        for l in [(Button.Send, "Send", "Enter"), (Button.Talk, if o.ears { "Mute" } else { "Talk" }, "Ctrl+T"), (Button.Close, "Close", "Esc"), (Button.Quit, "Quit", "Ctrl+Q")] {
+        for l in [(Button.Send, "Send", o.bindings[2].label.clone()), (Button.Talk, if o.ears { "Mute" } else { "Talk" }, o.bindings[1].label.clone()), (Button.Close, "Close", o.bindings[3].label.clone()), (Button.Quit, "Quit", o.bindings[4].label.clone())] {
             let (which, name, key) = l
             let (nw, nh) = o.letters.measure(name, strong, most)
-            let (kw, kh) = o.letters.measure(key, small, most)
-            let r = Rect { left: x, top: y, right: x + nw + kw + gap * 2 + 4, bottom: y + field }
-            c.fill(r, 8 * dpi / 96, if which == .Send { RED } else { KEY })
-            o.letters.write(mut c.sheet, name, strong, r.left + gap, r.top + (field - nh) / 2, nw, WHITE)
-            o.letters.write(mut c.sheet, key, small, r.left + gap + nw + 4, r.top + (field - kh) / 2, kw, if which == .Send { WHITE } else { SOFT })
+            let hint = if o.letters.measure(key, small, most).0 + nw + space * 2 > cell { "" } else { key }
+            let (kw, kh) = o.letters.measure(hint, small, most)
+            let r = Rect { left: x, top: y, right: if which == .Quit { w - pad } else { x + cell }, bottom: y + field }
+            c.fill(r, 8 * dpi / 96, if which == .Send { 0xFF000000 | palette(o.theme).primary } else { 0xFF000000 | palette(o.theme).surface })
+            let left = r.left + (r.right - r.left - nw - kw - (if hint.is_empty() { 0 } else { space })) / 2
+            o.letters.write(mut c.sheet, name, strong, left, r.top + (field - nh) / 2, nw, WHITE)
+            o.letters.write(mut c.sheet, hint, small, left + nw + space, r.top + (field - kh) / 2, kw, if which == .Send { WHITE } else { SOFT })
             o.spots.push(Spot2 { button: which, r })
-            x = r.right + gap * 2 / 3
+            x = r.right + space
         }
     }
     let born = if o.look is .Some(l) { l.born } else { Win32.ticks() }
-    o.look = .Some(Look { sheet: move c, at, edit: edit_at, drop: Point { x: pad + drop / 2, y: pad + row / 2 }, r: 6.0 * dpi.to_f32() / 96.0, born })
+    o.look = .Some(Look { label: Rect { left: pad + drop + gap, top: pad, right: pad + drop + gap + sw, bottom: pad + row }, sheet: move c, at, edit: edit_at, drop: Point { x: pad + drop / 2, y: pad + row / 2 }, r: 6.0 * dpi.to_f32() / 96.0, born })
     o.put()
     let _ = Ui.style(o.panel, -20, (LAYERED - 0x20).to_u64())
     let _ = Ui.place(o.panel, -1, 0, 0, 0, 0, 0x53)
@@ -92,7 +112,7 @@ pub fn Overlay.draw(mut o: Overlay) needs { std.sys.Fs, Win32, Gdi, Paint, Ui } 
 
 /// The panel as it was drawn last, but without its drop, which moves. `drop` is where that is, `r` how big, and `edit` the box to type in.
 /// It came up at `born`.
-struct Look { sheet: Canvas, at: Point, edit: Rect, drop: Point, r: f32, born: u64 }
+struct Look { label: Rect, sheet: Canvas, at: Point, edit: Rect, drop: Point, r: f32, born: u64 }
 
 priv const COME_MS: u64 = 220
 /// Each step is a new frame for the eyes too, and they need 40 ms without one to be sure that they have seen everything.
@@ -114,15 +134,26 @@ priv fn Overlay.put(mut o: Overlay) needs { Win32, Gdi, Paint, Ui } {
     let .Some(l) = o.look else { return }
     let up = if o.calm { 0 } else { ((1.0 - eased(Win32.ticks() - l.born, 0, COME_MS)) * l.r * 4.0).to_i32() }
     let c = Canvas { sheet: l.sheet.sheet.clone() }
-    let r = l.r * (1.0 + 0.32 * std.f32.sin((o.step % 1000).to_f32() * 0.42).abs())
+    let r = 0.62 * (if busy_label(o.status) { l.r * 0.7 } else { l.r }) * (1.0 + 0.32 * std.f32.sin((o.step % 1000).to_f32() * 0.42).abs())
     let rim: Vec<blood_rain.Dot> = Vec.new()
     for i in 0..28u64 {
         let turn = i.to_f32() / 28.0 * 6.2831855
         let tip = std.num.max(std.f32.cos(turn), 0.0)
         rim.push(blood_rain.Dot { x: l.drop.x.to_f32() + std.f32.sin(turn) * (1.0 - 0.52 * tip * tip) * r, y: l.drop.y.to_f32() + r * 0.3 - std.f32.cos(turn) * r * (1.0 + 0.95 * tip * tip * tip) })
     }
-    // Red while the microphone is open, so that nobody has to guess.
-    let colour = if o.ears { RED } else { SOFT }
+    let accent = 0xFF000000 | palette(o.theme).light
+    let busy = busy_label(o.status)
+    if busy && !o.calm { c.sweep(l.label, l.drop, l.r, o.step, accent) }
+    let colour = if o.sharing != 0 || o.ears { RED } else { accent }
+    let x = l.drop.x.to_f32()
+    let y = l.drop.y.to_f32()
+    let size = l.r * 1.85
+    let shield: Vec<blood_rain.Dot> = Vec.new()
+    let corners: Vec<(f32, f32)> = [(0.0, -1.0), (0.88, -0.7), (0.81, 0.16), (0.6, 0.6), (0.0, 1.06), (-0.6, 0.6), (-0.81, 0.16), (-0.88, -0.7), (0.0, -1.0)]
+    for p in corners {
+        shield.push(blood_rain.Dot { x: x + p.0 * size, y: y + p.1 * size })
+    }
+    c.sheet.line(shield, size * 0.15, if o.sharing != 0 { RED } else { accent })
     c.sheet.fill_shape(rim, colour)
     rim.push(rim[0])
     c.sheet.line(rim, 1.0, colour)
@@ -141,4 +172,30 @@ priv fn area_of(monitor: u64) -> Rect needs { Ui } {
     let info = Monitor { size: 40, all: none, work: none, flags: 0 }
     let _ = Ui.monitor_info(monitor, mut info)
     info.work
+}
+
+priv fn busy_label(status: str) -> bool { status == "Thinking" || status == "Working" || status == "Transcribing" }
+
+/// Lighten the cached glyphs only. Repainting text would load the hook thread.
+priv fn Canvas.sweep(mut c: Canvas, label: Rect, center: Point, radius: f32, step: u64, accent: u32) {
+    let arc: Vec<blood_rain.Dot> = Vec.new()
+    for i in 0..24u64 {
+        let a = (step % 16).to_f32() * 0.392699 + i.to_f32() * 0.185
+        arc.push(blood_rain.Dot { x: center.x.to_f32() + std.f32.cos(a) * radius * 2.0, y: center.y.to_f32() + std.f32.sin(a) * radius * 2.0 })
+    }
+    c.sheet.line(arc, radius * 0.32, accent)
+    let band = (label.bottom - label.top) * 2 / 3
+    let mid = label.left - band + (step % 24).to_i32() * (label.right - label.left + band * 2) / 24
+    for y in label.top..label.bottom {
+        for x in label.left..label.right {
+            let pos = y.to_u64() * c.sheet.w + x.to_u64()
+            if pos >= c.sheet.pixels.len() { continue }
+            let dot = c.sheet.pixels[pos]
+            if (dot & 255) < 100 { continue }
+            let distance = x - mid + (y - label.top) / 3
+            let level = std.num.max(0, band - std.num.max(distance, -distance))
+            let add = (level * 45 / band).to_u32()
+            c.sheet.pixels[pos] = dot + add * 0x010101
+        }
+    }
 }

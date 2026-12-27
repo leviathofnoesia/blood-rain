@@ -39,22 +39,24 @@ struct Storm { device: u64, context: u64, vertex: u64, pixel: u64, now: u64, slo
 priv const PLAY_MS: u64 = 7600
 priv const LEAVE_MS: u64 = 900
 
-fn Storm.new() -> Option<Storm> needs { std.Unsafe, Com, Frames, Gpu } {
+fn Storm.new(theme: u64) -> Option<Storm> needs { std.Unsafe, Com, Frames, Gpu } {
     let (device, context) = (0u64, 0u64)
     let slow = Frames.device(0, 1, 0, 0x20, 0, 0, 7, mut device, 0, mut context) != 0
     if slow && Frames.device(0, 5, 0, 0x20, 0, 0, 7, mut device, 0, mut context) != 0 { return .None }
     let s = Storm { device, context, vertex: 0, pixel: 0, now: 0, slow }
-    let vertex = compiled("vs\0", "vs_5_0\0")?
-    let pixel = compiled("ps\0", "ps_5_0\0")?
+    let vertex = compiled(theme, "vs\0", "vs_5_0\0")?
+    let pixel = compiled(theme, "ps\0", "ps_5_0\0")?
     let _ = Gpu.shader(method(device, 12), device, Gpu.get(method(vertex, 3), vertex), Gpu.get(method(vertex, 4), vertex), 0, mut s.vertex)
     let _ = Gpu.shader(method(device, 15), device, Gpu.get(method(pixel, 3), pixel), Gpu.get(method(pixel, 4), pixel), 0, mut s.pixel)
     let _ = Gpu.buffer(method(device, 3), device, BufferInfo { bytes: 16, usage: 0, bind: 4, cpu: 0, misc: 0, stride: 0 }, 0, mut s.now)
     if s.vertex == 0 || s.pixel == 0 || s.now == 0 { .None } else { .Some(s) }
 }
 
-priv fn compiled(entry: str, kind: str) -> Option<u64> needs { Gpu } {
+priv fn compiled(theme: u64, entry: str, kind: str) -> Option<u64> needs { Gpu } {
     let (code, errors) = (0u64, 0u64)
-    let text = std.bytes.of_str(STORM)
+    let tint = if theme == 1 { "c = float3(c.b, c.g + c.r * 0.42, c.r);" } else if theme == 2 { "c = float3(c.b, c.r, c.g + c.r * 0.62);" } else { "" }
+    let source = STORM.replace("// THEME", tint)
+    let text = std.bytes.of_str(source)
     if Gpu.compile(text, text.len(), 0, 0, 0, std.bytes.of_str(entry), std.bytes.of_str(kind), 0x8000, 0, mut code, mut errors) == 0 { .Some(code) } else { .None }
 }
 
@@ -115,10 +117,10 @@ priv fn wants_calm() -> bool needs { Gpu } {
 
 /// Plays the picture with the sound `wave`, on a thread of its own. `leaving` becomes 1 when it starts to go away, so that what comes next can
 /// already be there. A click or a key ends it early. `wave` must stay where it is until the program ends.
-pub fn play_storm(wave: [u8], leaving: std.sync.Atomic<u64>) needs { std.Unsafe, Win32, Ui, Com, Frames, Gpu } {
+pub fn play_storm(wave: [u8], theme: u64, leaving: std.sync.Atomic<u64>) needs { std.Unsafe, Win32, Ui, Com, Frames, Gpu } {
     defer leaving.store(1, .Release)
     if wants_calm() { return }
-    let .Some(s) = Storm.new() else { return }
+    let .Some(s) = Storm.new(theme) else { return }
     let .Some(stage) = s.stage() else { return }
     s.draw(stage.target, stage.wide, stage.high, 0.0, 0.0)
     let _ = Gpu.present(method(stage.chain, 8), stage.chain, 0, 0)
@@ -126,7 +128,7 @@ pub fn play_storm(wave: [u8], leaving: std.sync.Atomic<u64>) needs { std.Unsafe,
     let _ = Ui.front(stage.window)
     if !wave.is_empty() { let _ = Gpu.sound(wave, 0, 7) }
     let start = Win32.ticks()
-    let end = start + PLAY_MS
+    let end = start + if wave.is_empty() { 2850 } else { PLAY_MS }
     let m = Msg { hwnd: 0, message: 0, pad: 0, wparam: 0, lparam: 0, time: 0, x: 0, y: 0, pad2: 0 }
     loop {
         while Win32.peek(mut m, 0, 0, 0, 1) != 0 {
@@ -145,4 +147,12 @@ pub fn play_storm(wave: [u8], leaving: std.sync.Atomic<u64>) needs { std.Unsafe,
         if shown > 0 { Win32.sleep(15) }
     }
     let _ = Ui.destroy(stage.window)
+}
+
+/// Keep the launch GPU resources in a short-lived process while the models start.
+pub fn launch_scene() needs { std.sys.Process, Programs, Win32, Gpu } {
+    if wants_calm() { return }
+    let .Some(child) = begin_program(our_path(), "--storm", 0x08000000) else { return }
+    let _ = Programs.wait(child.process, 5500)
+    let _ = Win32.close(child.process)
 }

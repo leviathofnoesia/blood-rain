@@ -49,12 +49,16 @@ fn Session.end_orders(mut c: Session, id: u64, mut out: Vec<Effect>) {
 
 priv fn Session.watch(c: Session, mut out: Vec<Effect>) {
     let seeks: Vec<Seek> = Vec.new()
-    for o in c.orders { if o.order.when is .Sight { thing } { seeks.push(Seek { order: o.id, window: o.window, thing: thing.clone(), follow: o.order.task is .Label { .. }, clicks: o.order.task is .Click { .. } }) } }
+    for o in c.orders { if o.order.when is .Sight { thing } { seeks.push(Seek { label_id: if o.order.task is .Label { .. } { "order ${o.order.name}" } else { "" }, order: o.id, window: o.window, thing: thing.clone(), follow: o.order.task is .Label { .. }, clicks: o.order.task is .Click { .. } }) } }
     out.push(.Watch { seeks: move seeks })
 }
 
+pub fn Session.accepts_find(c: Session, now: u64, seen: u64) -> bool {
+    c.on && now <= seen + FRESH_MS && seen >= c.acted_at && c.hands != .Yours
+}
+
 fn Session.found(mut c: Session, now: u64, order: u64, window: u64, at: Spot, seen: u64, mut out: Vec<Effect>) {
-    if !c.on || now > seen + FRESH_MS || seen < c.acted_at || c.hands == .Yours { return }
+    if !c.accepts_find(now, seen) { return }
     for i in 0..c.orders.len() {
         if c.orders[i].id != order || c.orders[i].window != window { continue }
         c.fire(now, i, .Some(at), mut out)
@@ -141,7 +145,7 @@ fn Session.ask_pictures(mut c: Session, now: u64, mut out: Vec<Effect>) {
         if c.orders[i].asked != 0 && now >= c.orders[i].asked + OLD_MS { c.orders[i].asked = 0; c.orders[i].print = 0 }
         if !c.is_news(c.orders[i]) || now < c.orders[i].next_at { continue }
         let .Turns { state } = c.orders[i].order.when else { continue }
-        out.push(.Judge { order: c.orders[i].id, state: state.clone() })
+        out.push(.Judge { order: c.orders[i].id, asked: now, state: state.clone() })
         c.orders[i].asked = now
         c.orders[i].next_at = now + ASK_MS
         if c.screen is .Some(s) { c.orders[i].print = s.print }
@@ -154,10 +158,17 @@ fn Session.judged(mut c: Session, now: u64, order: u64, yes: bool, sure: bool, m
         if c.orders[i].id != order || c.orders[i].asked == 0 { continue }
         let asked = c.orders[i].asked
         c.orders[i].asked = 0
-        let same = if c.screen is .Some(s) { s.window == c.orders[i].window } else { false }
+        let same = if c.screen is .Some(s) { s.window == c.orders[i].window && s.print == c.orders[i].print } else { false }
         if c.hands != .Free || !same || now >= asked + OLD_MS || asked <= c.acted_at { c.orders[i].print = 0; return }
-        if !sure { return }
-        if !yes { c.orders[i].was = false; return }
+        if !sure {
+            if !c.orders[i].was { c.doubt(order, mut out) }
+            return
+        }
+        if !yes {
+            c.orders[i].was = false
+            c.settle(order, mut out)
+            return
+        }
         if c.orders[i].was { return }
         let runs = c.orders[i].run
         c.orders[i].was = true

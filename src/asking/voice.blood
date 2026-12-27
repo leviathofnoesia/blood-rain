@@ -79,7 +79,7 @@ priv fn Voice.frame(mut v: Voice, frame: Vec<i16>) -> Option<Clip> {
         return .Some(Clip { id: v.id, samples: if v.spoken < 8 { Vec.new() } else { move samples }, last: true, still: true })
     }
     let still = v.quiet == PAUSE && (v.since > PAUSE || v.step < PAUSE)
-    if v.spoken >= 12 && (still || v.since >= v.step) {
+    if v.spoken >= 12 && (still || (v.step != 0 && v.since >= v.step)) {
         v.since = 0
         return .Some(Clip { id: v.id, samples: v.samples.clone(), last: false, still })
     }

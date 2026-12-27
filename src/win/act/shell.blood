@@ -8,6 +8,7 @@ priv const FOCUS_MS: u64 = 500
 
 pub struct Shell {
     session: blood_rain.Session
+    teaching: bool, example_click: Option<blood_rain.Control>
     hooks: Hooks
     hand: Hand
     act: u64
@@ -31,6 +32,7 @@ pub struct Shell {
     edit: u64
     /// The window of the drop next to the clock.
     tray: u64
+    bindings: Vec<Shortcut>
     mail: Vec<Msg>
     /// When the person last pressed a key or button outside the overlay.
     pressed_at: u64
@@ -45,15 +47,16 @@ pub fn Shell.new() -> Option<Shell> needs { Win32 } {
         return .None
     }
     .Some(Shell {
-        session: blood_rain.Session.new(), hooks, hand: Hand.new(), act: 0, window: 0, steps: Vec.new(), next: 0, ready_at: 0, focus_since: 0,
+        session: blood_rain.Session.new(), teaching: false, example_click: .None, hooks, hand: Hand.new(), act: 0, window: 0, steps: Vec.new(), next: 0, ready_at: 0, focus_since: 0,
         holding: false, home: blood_rain.Spot { x: 0, y: 0 }, moved: 0, moved_at: 0, esc_down: false, esc_at: 0, ours: 0, blind: false,
-        panel: 0, edit: 0, tray: 0, mail: Vec.new(), pressed_at: 0,
+        panel: 0, edit: 0, tray: 0, bindings: Vec.new(), mail: Vec.new(), pressed_at: 0,
     })
 }
 
 pub fn Shell.close(mut s: Shell) needs { Win32 } {
     s.halt()
     s.hooks.remove()
+    if s.hand.thread != 0 { let _ = Win32.post(s.hand.thread, 0x12, 0, 0); s.hand.thread = 0 }
 }
 
 /// Gives the controller an event. Input is carried out here. Everything but `Halt` also goes to `out`:
@@ -99,6 +102,18 @@ pub fn Shell.turn(mut s: Shell, max_wait: u64, mut out: Vec<blood_rain.Effect>) 
 priv fn Shell.listen(mut s: Shell, mut out: Vec<blood_rain.Effect>) needs { Win32 } {
     let m = Msg { hwnd: 0, message: 0, pad: 0, wparam: 0, lparam: 0, time: 0, x: 0, y: 0, pad2: 0 }
     while Win32.peek(mut m, 0, 0, 0, 1) != 0 {
+        if m.hwnd == s.edit && s.edit != 0 && s.bindings.len() == 8 && (m.message == 0x100 || m.message == 0x104) {
+            let mods = modifiers(true)
+            let matched = false
+            for i in 1..5u64 {
+                if s.bindings[i].code.to_u64() == m.wparam && s.bindings[i].mods == mods {
+                    if (m.lparam & 0x40000000) == 0 { s.mail.push(Msg { message: 0x8009, wparam: i, ..m }) }
+                    matched = true
+                    break
+                }
+            }
+            if matched { continue }
+        }
         if s.for_overlay(m) { s.mail.push(m); continue }
         if m.hwnd != 0 || m.message != SAW {
             let _ = Win32.translate(m)
@@ -109,7 +124,15 @@ priv fn Shell.listen(mut s: Shell, mut out: Vec<blood_rain.Effect>) needs { Win3
         if m.wparam == SAW_OURS { s.ours += 1 }
         // While a card is up nothing is being sent, so only a press outside it takes over.
         let asking = s.session.hands == .Asking
-        if m.wparam == SAW_PRESS && !s.on_overlay(m.lparam, asking) {
+        if (m.wparam == SAW_PRESS || m.wparam == SAW_LEFT) && !s.on_overlay(m.lparam, asking) {
+            if s.teaching && s.session.on && m.wparam == SAW_LEFT {
+                if s.session.screen is .Some(screen) {
+                    let at = Point { x: 0, y: 0 }
+                    if Win32.cursor(mut at) != 0 && screen.window == Win32.foreground() && root_at(blood_rain.Spot { x: at.x, y: at.y }) == screen.window {
+                        s.example_click = screen.under(at.x, at.y)
+                    }
+                }
+            }
             s.pressed_at = now
             s.tell(.Touch, mut out)
         }
@@ -138,7 +161,7 @@ priv fn Shell.for_overlay(s: Shell, m: Msg) -> bool needs { Win32 } {
     if m.hwnd == 0 { return m.message == 0x312 }
     if m.hwnd == s.tray { return m.message >= 0x8000 }
     if m.hwnd == s.panel { return m.message == 0x202 }
-    m.hwnd == s.edit && m.message == 0x100 && (m.wparam == 13 || m.wparam == 27 || ((m.wparam == 84 || m.wparam == 81) && Win32.key_state(17) < 0))
+    false
 }
 
 /// `key` is the key that went down, or 0 for a mouse button.
@@ -149,8 +172,14 @@ priv fn Shell.on_overlay(s: Shell, key: u64, asking: bool) -> bool needs { Win32
         let _ = Win32.cursor(mut at)
         return same_program(s.panel, root_at(blood_rain.Spot { x: at.x, y: at.y }))
     }
-    // Tab is the yes of a card.
-    asking && key == 9
+    if !asking || s.bindings.len() < 7 { return false }
+    for i in 5..7u64 {
+        let k = s.bindings[i]
+        if key == k.code.to_u64() && modifiers(false) == k.mods { return true }
+        let bit: u32 = match key { 160 | 161 => 4, 162 | 163 => 2, 164 | 165 => 1, 91 | 92 => 8, _ => 0 }
+        if (k.mods & bit) != 0 { return true }
+    }
+    false
 }
 
 priv fn Shell.advance(mut s: Shell, now: u64, mut out: Vec<blood_rain.Effect>) needs { Win32 } {
@@ -290,4 +319,18 @@ priv fn push_char(mut batch: Vec<Input>, ch: u32) {
 priv fn push_unit(mut batch: Vec<Input>, unit: u32) {
     batch.push(Input.unit(unit, false))
     batch.push(Input.unit(unit, true))
+}
+
+/// Only launch entries returned by Windows. Never pass arguments from speech or a model.
+pub fn Shell.open_link(mut s: Shell, link: AppLink, request: u64, mut out: Vec<blood_rain.Effect>) -> bool needs { Win32, Ui } {
+    s.listen(mut out)
+    if s.blind || !s.mail.is_empty() || !s.session.on || s.session.request != request || s.session.hands != .Free || s.session.rest || person_holds() { return false }
+    Ui.browse(0, wide("open"), wide(link.path), 0, 0, 1) > 32
+}
+
+pub fn Shell.minimize_app(mut s: Shell, window: u64, app: str, request: u64, mut out: Vec<blood_rain.Effect>) -> bool needs { Win32 } {
+    s.listen(mut out)
+    if s.blind || !s.mail.is_empty() || !s.session.on || s.session.request != request || s.session.hands != .Free || s.session.rest || person_holds() { return false }
+    if !can_reach(window) || !belongs_to(window, app) { return false }
+    Win32.iconic(window) != 0 || Win32.minimize(window, 6) != 0
 }

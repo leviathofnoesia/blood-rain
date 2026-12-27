@@ -1,14 +1,24 @@
 /// The look that all our own windows share: black, cream and blood, with rain over a red sea at the top.
 namespace blood_rain.win
 
+pub const THEMES: [str; 3] = ["Blood", "Midnight", "Forest"]
+
+@derive(Copy) struct Palette { night: u32, shade: u32, glow: u32, water: u32, light: u32, primary: u32, hover: u32, pressed: u32, edge: u32, surface: u32 }
+
+fn palette(theme: u64) -> Palette {
+    if theme == 1 { return Palette { night: 0x08111C, shade: 0x102F52, glow: 0x186CA3, water: 0x124368, light: 0x8CCBFF, primary: 0x1861AD, hover: 0x216FC3, pressed: 0x103562, edge: 0x5999E1, surface: 0x132234 } }
+    if theme == 2 { return Palette { night: 0x071410, shade: 0x0C382A, glow: 0x13795C, water: 0x0D4A39, light: 0x90F1C0, primary: 0x087452, hover: 0x0C815F, pressed: 0x084433, edge: 0x51BB95, surface: 0x122B23 } }
+    Palette { night: NIGHT, shade: 0x2A0710, glow: 0xA81229, water: 0x6E0C1C, light: 0xFF6A72, primary: BLOOD, hover: 0xDB1F3D, pressed: 0x760A20, edge: 0xF14459, surface: 0x1C1214 }
+}
+
 priv const NIGHT: u32 = 0x0B0708
 priv const CREAM: u32 = 0xF4EEEB
-priv const ASH: u32 = 0xB3A5A3
+priv const ASH: u32 = 0xC6B7B6
 priv const BLOOD: u32 = 0xC8102E
 
 /// The size of our windows, and what the picture at the top takes of it. In points.
-const PAGE_W: f32 = 460.0
-priv const TOP_H: f32 = 132.0
+const PAGE_W: f32 = 484.0
+priv const TOP_H: f32 = 104.0
 priv const SIDE: f32 = 28.0
 
 /// An ordinary window of ours in the middle of the screen the person is on, `high` points high.
@@ -18,13 +28,14 @@ fn standing(high: f32) -> ui.app.WindowKind needs { Win32, Ui } {
     let work = work_area(front)
     let tall = std.num.min(high, (work.bottom - work.top).to_f32() / one - 40.0)
     let (x, y) = ((work.left + work.right).to_f32() / one / 2.0 - PAGE_W / 2.0, (work.top + work.bottom).to_f32() / one / 2.0 - tall / 2.0 - 16.0)
-    .Standard { initial_size: ui.app.Size.new(PAGE_W, tall), initial_origin: .Some(ui.app.Point.new(x, y)) }
+    .Standard { initial_size: ui.app.Size.new(PAGE_W, tall), min: .Some(ui.app.Size.new(PAGE_W, std.num.min(tall, 380.0))), initial_origin: .Some(ui.app.Point.new(x, y)) }
 }
 
 /// Puts the drop on the title bar and brings the window of this thread forward, also from behind the storm. False if it is not there yet.
 fn dress() -> bool needs { Win32, Ui, Tray } {
     let h = Ui.active()
     if h == 0 { return false }
+    fit_frame(h)
     let icon = Tray.load(Win32.module(0), 1)
     if icon != 0 { for size in [0u64, 1] { let _ = Ui.set(h, 0x80, size, icon) } }
     let _ = Ui.front(h)
@@ -39,19 +50,22 @@ priv fn words_style(size: f32, bold: bool, quiet: bool) -> ui.Style {
 }
 
 /// A big button over the whole width. The `first` one is what most people want.
-fn big<Msg>(mut v: ui.View<Msg>, key: str, label: str, first: bool, move m: Msg) {
-    let id = v.scope_id().child(key)
+fn big<Msg>(mut v: ui.View<Msg>, theme: u64, key: str, label: str, first: bool, move m: Msg) {
+    let p = palette(theme)
+    let id = v.scope_id().child("$key-base").child(key)
     let look = if first {
-        ui.Style { bg: paint(BLOOD), hover_bg: paint(0xDB1F3D), pressed_bg: paint(0xA00B23), color: paint(0xFFFFFF) }
+        ui.Style { bg: paint(p.primary), border_w: 1.0, border: paint(p.edge), hover_bg: paint(p.hover), pressed_bg: paint(p.pressed), color: paint(0xFFFFFF) }
     } else {
-        ui.Style { bg: paint(0x1C1214), hover_bg: paint(0x2A1A1D), pressed_bg: paint(0x120B0C), color: paint(CREAM), border_w: 1.0, border: paint(0x3D2529) }
+        ui.Style { bg: paint(p.surface), hover_bg: paint(p.shade), pressed_bg: paint(p.night), color: paint(CREAM), border_w: 1.0, border: paint(if theme == 0 { 0x573339 } else { p.water }) }
     }
-    v.button_box(key, label, .Fill, .Fixed { pt: 44.0 }, v.style(ui.Style { radius: 8.0, pad: ui.Insets.xy(16.0, 12.0), text_align: .Some(.Center), font: ui.Font.aligned(15.0, ui.FACE_MEDIUM, .Center), focus_for: id, ..look }), move m)
+    v.stack("$key-base", ui.Box { h: .Fixed { pt: 44.0 }, style: v.style(ui.Style { radius: 10.0, bg: paint(if first { p.pressed } else { p.shade }) }) }, |mut v| {
+        v.button_box(key, label, .Fill, .Fixed { pt: 41.0 }, v.style(ui.Style { radius: 10.0, pad: ui.Insets.xy(16.0, 12.0), text_align: .Some(.Center), font: ui.Font.aligned(15.0, ui.FACE_MEDIUM, .Center), focus_for: id, ..look }), move m)
+    })
 }
 
 /// How much of something is done, from 0 to 1.
 fn bar<Msg>(mut v: ui.View<Msg>, part: f32) {
-    let long = PAGE_W - SIDE * 2.0
+    let long = form_width(mut v)
     v.row("bar", ui.Box { w: .Fixed { pt: long }, h: .Fixed { pt: 6.0 }, style: v.style(ui.Style { blocks_input: false }) }, |mut v| {
         let d = Drawing { all: Vec.new() }
         d.band(0.0, 0.0, long, 6.0, ink(0x2A1A1D, 1.0), ink(0x2A1A1D, 1.0))
@@ -60,13 +74,23 @@ fn bar<Msg>(mut v: ui.View<Msg>, part: f32) {
     })
 }
 
+fn form_width<Msg>(mut v: ui.View<Msg>) -> f32 { std.num.min(560.0, v.width() - SIDE * 2.0) }
+
 /// A whole window: the picture, the title, and `body` below it, which come up together on each new page.
 fn page<Msg>(mut v: ui.View<Msg>, b: Beat, title: str, body: |mut ui.View<Msg>|) {
-    v.col("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: paint(NIGHT) }) }) { mut v =>
-        v.row("sky", ui.Box { w: .Fixed { pt: PAGE_W }, h: .Fixed { pt: TOP_H }, style: v.style(ui.Style { blocks_input: false }) }, |mut v| v.tris(scene(b)))
+    let width = v.width()
+    let side = (width - form_width(mut v)) * 0.5
+    let compact = v.height() < 540.0
+    v.col("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: paint(palette(b.theme).night) }) }) { mut v =>
+        if compact { rain_caption(mut v) } else {
+            v.stack("sky", ui.Box { h: .Fixed(TOP_H) }) { mut v =>
+                v.row("rain", ui.Box { h: .Fixed(TOP_H) }, |mut v| v.tris(scene(b, width)))
+                rain_caption(mut v)
+            }
+        }
         let up = eased(b.age(), 60, 420)
-        v.col("page", ui.Box { h: .Fill, gap: 12.0, style: v.style(ui.Style { opacity: up, pad: ui.Insets { left: SIDE, right: SIDE, top: 14.0 + 14.0 * (1.0 - up), bottom: 24.0 } }) }) { mut v =>
-            v.text("title", title, v.style(words_style(24.0, true, false)))
+        v.col("page", ui.Box { h: .Fill, gap: if compact { 8.0 } else { 16.0 }, style: v.style(ui.Style { opacity: up, pad: ui.Insets { left: side, right: side, top: 12.0 + 12.0 * (1.0 - up), bottom: if compact { 10.0 } else { 24.0 } } }) }) { mut v =>
+            v.text("title", title, v.style(words_style(26.0, true, false)))
             body(mut v)
         }
     }
@@ -74,14 +98,14 @@ fn page<Msg>(mut v: ui.View<Msg>, b: Beat, title: str, body: |mut ui.View<Msg>|)
 
 /// The edges of triangles are soft, so what is behind shines through where two of them meet. Solid things are therefore drawn a second time,
 /// cut in other places.
-fn Drawing.solid(mut d: Drawing, y: f32, h: f32, top: u32, low: u32) {
-    d.band(0.0, y, PAGE_W, h, ink(top, 1.0), ink(low, 1.0))
-    let (a, b, c, e) = (Dot { x: 0.0, y, ink: ink(top, 1.0) }, Dot { x: PAGE_W, y, ink: ink(top, 1.0) }, Dot { x: PAGE_W, y: y + h, ink: ink(low, 1.0) }, Dot { x: 0.0, y: y + h, ink: ink(low, 1.0) })
+fn Drawing.solid(mut d: Drawing, width: f32, y: f32, h: f32, top: u32, low: u32) {
+    d.band(0.0, y, width, h, ink(top, 1.0), ink(low, 1.0))
+    let (a, b, c, e) = (Dot { x: 0.0, y, ink: ink(top, 1.0) }, Dot { x: width, y, ink: ink(top, 1.0) }, Dot { x: width, y: y + h, ink: ink(low, 1.0) }, Dot { x: 0.0, y: y + h, ink: ink(low, 1.0) })
     d.tri(a, b, e)
     d.tri(b, c, e)
 }
 
-priv fn ink(rgb: u32, alpha: f32) -> simd<f16, 4> {
+fn ink(rgb: u32, alpha: f32) -> simd<f16, 4> {
     let c = ui.Color.from_rgb(rgb, 1.0)
     std.simd.f16x4.from_array([(c.r * alpha).to_f16(), (c.g * alpha).to_f16(), (c.b * alpha).to_f16(), alpha.to_f16()])
 }
@@ -106,18 +130,19 @@ fn Drawing.band(mut d: Drawing, x: f32, y: f32, w: f32, h: f32, top: simd<f16, 4
 priv fn chance(i: u64, salt: u64) -> f32 { ((i * 7919 + salt * 104729) * 48271 % 2147483647 % 1000).to_f32() / 1000.0 }
 
 /// The night, the red skyline with the sea, the rain and the drop.
-priv fn scene(b: Beat) -> Vec<ui.engine.TriInst> {
+priv fn scene(b: Beat, width: f32) -> Vec<ui.engine.TriInst> {
+    let p = palette(b.theme)
     let d = Drawing { all: Vec.new() }
     let (now, line) = (b.now, TOP_H * 0.66)
-    d.solid(0.0, line * 0.45, 0x12060A, 0x2A0710)
-    d.solid(line * 0.45, line * 0.55, 0x2A0710, 0xA81229)
-    d.solid(line, TOP_H - line, 0x6E0C1C, NIGHT)
+    d.solid(width, 0.0, line * 0.45, p.night, p.shade)
+    d.solid(width, line * 0.45, line * 0.55, p.shade, p.glow)
+    d.solid(width, line, TOP_H - line, p.water, p.night)
     // Light on the water, nearer and longer towards the front.
     for i in 0..26u64 {
         let deep = chance(i, 3)
         let sway = std.f32.sin((now % 100000).to_f32() * 0.0011 + i.to_f32()) * 5.0
         let w = 14.0 + 70.0 * deep
-        d.band(chance(i, 4) * (PAGE_W + 60.0) - 60.0 + sway, line + 2.0 + deep * (TOP_H - line) * 0.8, w, 1.0 + deep, ink(0xF21F38, 0.34 * (1.0 - deep * 0.75)), ink(0xF21F38, 0.0))
+        d.band(chance(i, 4) * (width + 60.0) - 60.0 + sway, line + 2.0 + deep * (TOP_H - line) * 0.8, w, 1.0 + deep, ink(p.edge, 0.34 * (1.0 - deep * 0.75)), ink(p.edge, 0.0))
     }
     let time = (now % 1000000).to_f32() / 1000.0
     for i in 0..44u64 {
@@ -126,21 +151,21 @@ priv fn scene(b: Beat) -> Vec<ui.engine.TriInst> {
         let way = TOP_H + long
         let fall = time * (95.0 + 130.0 * near) + chance(i, 2) * way
         let y = fall - (fall / way).floor() * way - long
-        if y < TOP_H { d.band(chance(i, 5) * PAGE_W, y, 0.8 + 0.7 * near, std.num.min(long, TOP_H - y), ink(0xF21F38, 0.0), ink(0xFF6A72, 0.25 + 0.5 * near)) }
+        if y < TOP_H { d.band(chance(i, 5) * width, y, 0.8 + 0.7 * near, std.num.min(long, TOP_H - y), ink(p.edge, 0.0), ink(p.light, 0.25 + 0.5 * near)) }
     }
-    d.play(b, PAGE_W * 0.5, line)
+    d.play(b, width * 0.5, line)
     d.all
 }
 
 /// The edge of the drop at step `i` of 72, which can be between two, `more` points outside of it.
-priv fn rim(i: f32, x: f32, y: f32, r: f32, more: f32, alpha: f32) -> Dot {
+priv fn rim(theme: u64, i: f32, x: f32, y: f32, r: f32, more: f32, alpha: f32) -> Dot {
     let turn = i / 72.0 * 6.2831855
     let (across, up) = (std.f32.sin(turn), std.f32.cos(turn))
     let tip = std.num.max(up, 0.0)
     let (px, py) = (x + across * (1.0 - 0.52 * tip * tip) * (r + more), y - up * (r + more) * (1.0 + 0.95 * tip * tip * tip))
     // Darker where the light does not reach.
     let dark = std.num.clamp((px - x + py - y) / r * 0.5 + 0.35, 0.0, 1.0)
-    let c = ink(0xE01A34, alpha * (1.0 - dark)) + ink(0x86091B, alpha * dark)
+    let c = ink(if theme == 0 { 0xE01A34 } else { palette(theme).edge }, alpha * (1.0 - dark)) + ink(if theme == 0 { 0x86091B } else { palette(theme).pressed }, alpha * dark)
     Dot { x: px, y: py, ink: c }
 }
 
@@ -151,16 +176,40 @@ priv fn glint(i: u64, x: f32, y: f32, r: f32) -> Dot {
 }
 
 /// Our mark: a round drop with a tip, soft at its edge, with one light on it. `r` is its radius.
-fn Drawing.drop(mut d: Drawing, x: f32, y: f32, r: f32) {
-    let middle = Dot { x: x - r * 0.3, y: y - r * 0.25, ink: ink(0xFF4055, 1.0) }
+fn Drawing.drop(mut d: Drawing, theme: u64, x: f32, y: f32, r: f32) {
+    let middle = Dot { x: x - r * 0.3, y: y - r * 0.25, ink: ink(if theme == 0 { 0xFF4055 } else { palette(theme).light }, 1.0) }
     let (gx, gy) = (x - r * 0.42, y - r * 0.05)
     for n in 0..144u64 {
         let i = n.to_f32() * 0.5
-        let (a, b) = (rim(i, x, y, r, 0.0, 1.0), rim(i + 1.0, x, y, r, 0.0, 1.0))
-        let (c, e) = (rim(i, x, y, r, 0.9, 0.0), rim(i + 1.0, x, y, r, 0.9, 0.0))
+        let (a, b) = (rim(theme, i, x, y, r, 0.0, 1.0), rim(theme, i + 1.0, x, y, r, 0.0, 1.0))
+        let (c, e) = (rim(theme, i, x, y, r, 0.9, 0.0), rim(theme, i + 1.0, x, y, r, 0.9, 0.0))
         d.tri(middle, a, b)
         d.tri(a, b, e)
         d.tri(a, e, c)
     }
     for i in 0..20u64 { d.tri(Dot { x: gx, y: gy, ink: ink(0xFFFFFF, 0.95) }, glint(i, gx, gy, r), glint(i + 1, gx, gy, r)) }
+}
+
+fn actions<Msg>(mut v: ui.View<Msg>, theme: u64, back: str, move cancel: Msg, next: str, move go: Msg) {
+    v.row("actions", ui.Box { gap: 12.0 }) { mut v =>
+        big(mut v, theme, "back", back, false, move cancel)
+        big(mut v, theme, "next", next, true, move go)
+    }
+}
+
+fn switch_group<Msg>(mut v: ui.View<Msg>, theme: u64) -> ui.Box {
+    ui.Box { style: v.style(ui.Style { bg: paint(palette(theme).surface), radius: 12.0, border_w: 1.0, border: paint(0x38272B) }) }
+}
+
+fn divider<Msg>(mut v: ui.View<Msg>) {
+    v.row("divider", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: paint(0x38272B) }) }, |mut _v| {})
+}
+
+/// Keep setup and onboarding reachable on short displays.
+fn flow<Msg>(mut v: ui.View<Msg>, b: Beat, title: str, body: |mut ui.View<Msg>|) {
+    page(mut v, b, title, |mut v| {
+        v.scroll("flow", ui.Box { h: .Fill }) { mut v =>
+            v.col("content", ui.Box { gap: 16.0 }) { mut v => body(mut v) }
+        }
+    })
 }

@@ -1,0 +1,81 @@
+/// Newline-delimited MCP on stdin/stdout. The ordinary app never starts a server.
+namespace blood_rain.app
+
+priv const EMPTY_SCHEMA: str = r#"{"type":"object","properties":{},"additionalProperties":false}"#
+priv const EVAL_SCHEMA: str = r#"{"type":"object","properties":{"code":{"type":"string","maxLength":65536},"input":{"type":"object"}},"required":["code"],"additionalProperties":false}"#
+priv const RUN_SCHEMA: str = r#"{"type":"object","properties":{"steps":{"type":"array","maxItems":32,"minItems":1,"items":{"type":"object","properties":{"action":{"enum":["click","type","key","drag","scroll","wait","waitFor"]},"name":{"type":"string"},"target":{},"from":{},"to":{},"button":{"enum":["left","right","double"]},"chord":{"type":"string"},"notches":{"type":"integer"},"ms":{"type":"integer"},"text":{"type":"string"},"replace":{"type":"boolean"}},"required":["action"],"additionalProperties":false}}},"required":["steps"],"additionalProperties":false}"#
+
+priv fn catalog(room: blood_rain.win.Room) -> mcp.Catalog fails { mcp.Error } {
+    let step_help = if room.slot == 0 { "Run ordered steps in one window. Use control names or [x,y] points, chord for key, ms for wait. Verify the result with desktop_look." } else { "Private desktop. Wait, waitFor, type into the built-in Edit 1 scratchpad, or click a safe native Button. No physical input. Verify via desktop_look." }
+    mcp.Catalog.new(tools: [
+        mcp.Tool.new("desktop_targets", "Report desktop permission and current foreground handle. Only the foreground window is eligible.", mcp.Schema.parse(EMPTY_SCHEMA)?),
+        mcp.Tool.new("desktop_look", "Read foreground controls and capture a JPEG in window coordinates.", mcp.Schema.parse(EMPTY_SCHEMA)?),
+        mcp.Tool.new("desktop_run", step_help, mcp.Schema.parse(RUN_SCHEMA)?),
+        mcp.Tool.new("desktop_eval", "Run a TypeScript function body with args.input, desktop.look(), pixel(x,y), click(target), key(chord), type(target,text), drag(from,to), scroll(notches), wait(ms), waitFor(name), d1.ask(instructions), and d1.box(instructions). Local d1 returns null when uncertain. Inspect the screen before acting. Return JSON.", mcp.Schema.parse(EVAL_SCHEMA)?),
+        mcp.Tool.new("desktop_handoff", "Disable desktop access until this server is restarted.", mcp.Schema.parse(EMPTY_SCHEMA)?)
+    ])?
+}
+
+priv fn bridge_call(held: std.sync.Shared<std.sync.Mutex<ScriptState>>, mut enabled: bool, room: blood_rain.win.Room, name: str, raw: str) -> mcp.Tool.Result needs { Paper, Senses, ps.Host, ps.Secrets } {
+    if name == "desktop_handoff" { enabled = false; return mcp.Tool.Result.text("Desktop access disabled.") }
+    if name == "desktop_targets" {
+        let window = if enabled { room.window() } else { 0 }
+        let slot = room.slot
+        let ready = enabled && room.ready()
+        return mcp.Tool.Result.text("{\"enabled\":$enabled,\"foreground\":$window,\"slot\":$slot,\"ready\":$ready}")
+    }
+    if !room.ready() { return mcp.Tool.Result.error("Room paused or application closed.") }
+    if name == "desktop_look" {
+        if !enabled { return mcp.Tool.Result.error("Desktop disabled.") }
+        let window = room.window()
+        let .Some(s) = snapshot(window, room) else { return mcp.Tool.Result.error("No stable foreground window.") }
+        let result = mcp.Tool.Result.text(describe(s))
+        let image = blood_rain.win.photo(s.picture, blood_rain.win.LONG_EDGE).0
+        result.content.push(.Image { data_base64: std.enc.base64_str(image, .Standard), mime_type: "image/jpeg" })
+        return result
+    }
+    let args = std.json.Value.parse(raw) catch { std.json.Bad { .. } => return mcp.Tool.Result.error("Invalid arguments.") }
+    let result = if name == "desktop_run" {
+        if raw.len() > 131072 { return mcp.Tool.Result.error("Arguments too large.") }
+        direct_steps(args, enabled, room)
+    } else {
+        let .Some(c) = args.get_view("code") else { return mcp.Tool.Result.error("Missing program.") }
+        let code = c.as_str() ?? ""
+        if name != "desktop_eval" || code.is_empty() { return mcp.Tool.Result.error("Missing program.") }
+        evaluate(held, code, raw, enabled, room)
+    }
+    if !result.error.is_empty() { return mcp.Tool.Result.error(std.json.encode(result)) }
+    mcp.Tool.Result.text(std.json.encode(result))
+}
+
+priv fn serve_bridge(held: std.sync.Shared<std.sync.Mutex<ScriptState>>, mut enabled: bool, room: blood_rain.win.Room) needs { std.sys.Stdio, Paper, Senses, ps.Host, ps.Secrets } fails { mcp.Error, mcp.stdio.Error } {
+    let session = mcp.Session.new(mcp.Session.Config.new("blood-rain", blood_rain.VERSION.clone()), catalog(room)?)?
+    let runner = mcp.stdio.Runner.new()
+    while runner.next(mut session)? is .Some(event) {
+        if move event is .CallTool(call) {
+            let result = bridge_call(held, mut enabled, room, call.name, call.arguments_raw)
+            let _ = session.reply_tool(call.id, move result)
+        }
+    }
+}
+
+fn bridge(held: std.sync.Shared<std.sync.Mutex<ScriptState>>, mode: str) -> u8 needs { std.sys.Stdio, Paper, Senses, ps.Host, ps.Secrets } {
+    let _ = blood_rain.win.Win32.dpi_context(-4)
+    if mode == "--eval" || mode == "--eval-desktop" {
+        let code = std.sys.Env.arg(1) ?? ""
+        if code.is_empty() { say("Pass a TypeScript function body after $mode."); return 2 }
+        let r = evaluate(held, code, std.sys.Env.arg(2) ?? "{}", mode == "--eval-desktop", blood_rain.win.Room {})
+        std.sys.Stdio.write_out("${std.json.encode(r)}\n") catch { std.sys.IoError { .. } => return 2 }
+        return if r.error.is_empty() { 0 } else { 1 }
+    }
+    let room = blood_rain.win.Room {}
+    if mode == "--mcp-room" {
+        let slot = std.num.parse_u64(std.sys.Env.arg(1) ?? "") ?? 0
+        let .Some(r) = blood_rain.win.open_room(slot, std.sys.Env.arg(2) ?? "") else { say("Cannot open room. Choose a free slot 1-4 and a desktop-compatible application."); return 2 }
+        room = r
+    }
+    defer room.close()
+    let enabled = mode == "--mcp-desktop" || room.slot != 0
+    serve_bridge(held, mut enabled, room) catch { _ => { say("MCP session failed."); return 1 } }
+    0
+}

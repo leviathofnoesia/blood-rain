@@ -1,0 +1,9 @@
+/// Vendored pure-Blood PsychoScript core VM/compiler from anomalyco/psychoscript (rev 336a8a58, MIT).
+/// Only change from upstream blood/psychoscript/package.blood: `source: .Blood` on `regex` for Blood 0.0.23.
+Package {
+    name: "psychoscript"
+    src: "src"
+    deps: [Dep { name: "regex", source: .Blood, caps: [] }]
+    caps: []
+    test_caps: [.Clock]
+}

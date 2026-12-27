@@ -1,0 +1,49 @@
+/// Parakeet Unified runs entirely in Blood. The other apps supply only the model file.
+namespace blood_rain.win
+
+pub const LOCAL_SPEECH: str = "parakeet"
+
+pub fn local_speech() -> Model needs { std.sys.Env, std.sys.Fs } {
+    let root = std.sys.Env.var("LOCALAPPDATA") ?? ""
+    if !root.is_empty() {
+        for dir in ["Blood Rain/models", "Atmospeak/resources/models", "Atmospeak/models", "hex/models"] {
+            let file = "$root/$dir/parakeet-unified-en-0.6b-Q8_0.gguf"
+            if bytes_of(file) == 731357568 { return Model.at(LOCAL_SPEECH, "", file) }
+        }
+    }
+    Model.at("", "", "")
+}
+
+/// Start decoding at a pause. Reuse the result only if the sentence ended with silence.
+pub fn write_local(m: Model, clips: std.sync.Channel<blood_rain.Clip>, said: std.sync.Channel<Said>, home: u32) needs { std.sys.Fs, std.tasks.Tasks, Win32 } {
+    let .Some(net) = blood_rain.speech.load(m.name) else {
+        let _ = said.send(Said { id: 0, text: "", early: false, still: true, trouble: "Ossicle could not load Parakeet Unified English." })
+        let _ = Win32.post(home, SAW, 0, 0)
+        loop { let _ = clips.recv() catch { std.sync.ChannelClosed { .. } => break } }
+        return
+    }
+    let clip = clips.recv() catch { std.sync.ChannelClosed { .. } => return }
+    let (id, count, words) = (0u64, 0u64, "")
+    loop {
+        // Skip obsolete guesses, never a completed sentence.
+        while !clip.last && clips.len() > 0 {
+            let .Ok(newer) = clips.try_recv() else { break }
+            clip = move newer
+        }
+        if clip.still && !clip.samples.is_empty() {
+            let same = clip.last && clip.id == id && clip.samples.len() == count + blood_rain.SILENT
+            if !same {
+                let _ = said.send(Said { id: clip.id, text: "", early: true, still: true, trouble: "" })
+                let _ = Win32.post(home, SAW, 0, 0)
+                words = net.recognize(clip.samples)
+                count = clip.samples.len()
+                id = clip.id
+            }
+            if clip.last {
+                let _ = said.send(Said { id, text: if blood_rain.is_words(words) { words.clone() } else { "" }, early: false, still: true, trouble: "" })
+                let _ = Win32.post(home, SAW, 0, 0)
+            }
+        }
+        clip = clips.recv() catch { std.sync.ChannelClosed { .. } => return }
+    }
+}

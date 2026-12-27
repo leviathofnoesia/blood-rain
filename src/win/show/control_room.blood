@@ -1,0 +1,157 @@
+namespace blood_rain.win
+
+priv struct Board { feeds: Vec<Feed>, filter: u64 = 0, focus: u64 = 0, w: i32 = 1120, h: i32 = 724, letters: blood_rain.letters.Letters }
+priv const LENSES: [str;5] = ["Clean","CRT","Webcam","CCTV","Thermal"]
+priv const FOAM: u32 = 0xFFF2F2F6
+priv const MIST: u32 = 0xFFADB1C1
+priv const PULSE: u32 = 0xFFFF4867
+
+priv fn tile(x: i32,y: i32,w: i32,h: i32) -> Rect { Rect { left:x, top:y, right:x+w, bottom:y+h } }
+
+priv fn Board.cell(b: Board, i: u64) -> Rect {
+    if b.focus != 0 { return tile(22,78,b.w-44,b.h-126) }
+    let w = (b.w-58)/2
+    let h = (b.h-140)/2
+    tile(22+(i%2).to_i32()*(w+14),78+(i/2).to_i32()*(h+14),w,h)
+}
+
+priv fn Board.press(mut b: Board, x: i32, y: i32) needs { Win32, Programs } {
+    let offset = b.w-432
+    if y >= 18 && y < 56 && x >= offset && x < offset+410 {
+        b.filter = ((x-offset)/82).to_u64()
+        return
+    }
+    for i in 0..4u64 {
+        if b.focus != 0 && b.focus != i+1 { continue }
+        let r = b.cell(i)
+        if x < r.left || x >= r.right || y < r.top || y >= r.bottom { continue }
+        if y < r.top+46 && x >= r.right-98 { pause_room(i+1) }
+        else { b.focus = if b.focus == 0 { i+1 } else { 0 } }
+        return
+    }
+}
+
+priv fn Board.render(mut b: Board) -> Canvas needs { std.sys.Fs } {
+    let c = Canvas.new(b.w,b.h)
+    c.fill(tile(0,0,b.w,b.h),0,0xFF0E0F14)
+    c.fill(tile(24,25,15,20),7,PULSE)
+    c.sheet.line([blood_rain.Dot { x:31.0,y:24.0 },blood_rain.Dot { x:34.0,y:33.0 }],6.0,PULSE)
+    b.letters.write(mut c.sheet,"Control room",font(25,true),54,19,235,FOAM)
+    c.fill(tile(b.w-434,16,414,40),12,0xFF1A1C25)
+    for j in 0..5u64 {
+        let x = b.w-432+82*j.to_i32()
+        if b.filter == j { c.fill(tile(x,18,82,36),10,0xFF3C404E) }
+        let f = font(14,true)
+        let left = x+if j == 1 { 28 } else if j == 2 || j == 4 { 12 } else { 21 }
+        b.letters.write(mut c.sheet,LENSES[j],f,left,26,75,if b.filter == j { FOAM } else { MIST })
+    }
+    let n = 0u64
+    for i in 0..4u64 {
+        if b.feeds[i].image.is_some() { n += 1 }
+        if b.focus != 0 && b.focus != i+1 { continue }
+        let r = b.cell(i)
+        let (x,y,w,h) = (r.left,r.top,r.right-r.left,r.bottom-r.top)
+        let slot = i+1
+        let paused = b.feeds[i].paused
+        let live = b.feeds[i].image.is_some()
+        let color = if !live { 0xFF656B7C } else if paused { 0xFFFFBD66 } else { 0xFF60E6BB }
+        c.fill(r,16,0xFF1B1D26)
+        c.outline(r,16,0xFF313441,1.0)
+        c.fill(tile(x+17,y+19,9,9),4,color)
+        b.letters.write(mut c.sheet,"Agent 0$slot",font(16,true),x+36,y+12,100,FOAM)
+        b.letters.write(mut c.sheet,if !live { "Offline" } else if paused { "Paused" } else { "Live" },font(14,false),x+134,y+14,94,color)
+        let area = tile(x+9,y+46,w-18,h-55)
+        c.fill(area,10,0xFF101219)
+        if b.feeds[i].image is .Some(p) {
+            c.feed(p,area,b.filter)
+            c.fill(tile(r.right-94,y+9,82,29),9,0xFF303442)
+            b.letters.write(mut c.sheet,if paused { "Resume" } else { "Pause" },font(14,true),r.right-80,y+14,68,FOAM)
+            if b.filter == 3 {
+                c.fill(tile(x+22,y+58,93,25),4,0xFF191E23)
+                b.letters.write(mut c.sheet,"CAM   0$slot",font(13,true),x+34,y+61,80,FOAM)
+            }
+        } else {
+            let cy = y+h/2
+            for k in 0..7i32 { c.fill(tile(x+w/2-36+k*11,cy-10,4,if k%2 == 0 { 12 } else { 20 }),2,0xFF414556) }
+            b.letters.write(mut c.sheet,"Waiting for an agent",font(15,true),x+w/2-72,cy+22,192,MIST)
+            b.letters.write(mut c.sheet,"--mcp-room $slot",font(14,false),x+w/2-46,cy+46,156,MIST)
+        }
+    }
+    b.letters.write(mut c.sheet,"$n / 4 connected",font(14,true),24,b.h-34,180,MIST)
+    b.letters.write(mut c.sheet,if b.focus == 0 { "Select a feed to expand" } else { "Select the feed to return to grid" },font(14,false),b.w-240,b.h-34,228,MIST)
+    move c
+}
+
+priv fn display(c: Canvas, window: u64) needs { Win32, Gdi, Paint } {
+    let (w,h) = (c.sheet.w.to_i32(),c.sheet.h.to_i32())
+    let s = Slab.new(w,h)
+    defer s.drop()
+    if s.bits == 0 { return }
+    Paint.copy_in(s.bits,c.sheet.pixels,c.sheet.w*c.sheet.h*4)
+    let dc = Win32.dc_of(window)
+    if dc != 0 {
+        let _ = Win32.blit(dc,0,0,w,h,s.dc,0,0,0xCC0020)
+        let _ = Win32.drop_dc(window,dc)
+    }
+}
+
+pub fn control_room() -> u8 needs { Win32, Ui, Gdi, Paint, Frames, Programs, std.tasks.Tasks, std.Unsafe, std.sys.Env, std.sys.Fs } {
+    let _ = Win32.dpi_context(-4)
+    let folder = std.sys.Env.arg(1) ?? ""
+    let fonts = std.sys.Env.var("SystemRoot") ?? "C:/Windows"
+    let b = Board { feeds:[Feed {slot:i+1} for i in 0..4u64], letters:blood_rain.letters.Letters.new("$fonts/Fonts") }
+    b.letters.warm()
+    let h = Ui.create(0,std.sys.utf8_to_utf16_nul("STATIC"),std.sys.utf8_to_utf16_nul("Blood Rain   /   Control room"),0x10CF0100,48,48,1140,786,0,0,0,0)
+    if h == 0 { return 1 }
+    let request: std.sync.Channel<u64> = std.sync.Channel.unbounded()
+    let result: std.sync.Channel<Feed> = std.sync.Channel.unbounded()
+    let msg = Msg { hwnd:0,message:0,pad:0,wparam:0,lparam:0,time:0,x:0,y:0,pad2:0 }
+    let next = 0u64
+    let pending = 0u64
+    let fresh = true
+    scope {
+        let worker = fork { monitor_rooms(request,result) }
+        while Win32.valid(h) != 0 {
+            while Win32.peek(mut msg,0,0,0,1) != 0 {
+                if msg.message == 0x201 && msg.hwnd == h {
+                    b.press((msg.lparam&65535).to_i32(),((msg.lparam>>16)&65535).to_i32())
+                    fresh = true
+                    continue
+                }
+                if msg.message == 0x100 && msg.wparam == 27 { b.focus = 0; fresh = true }
+                if msg.message == 15 { fresh = true }
+                let _ = Win32.translate(msg)
+                let _ = Win32.dispatch(msg)
+            }
+            while result.try_recv() is .Ok(f) {
+                let i = f.slot-1
+                b.feeds[i] = move f
+                pending -= 1
+                if pending == 0 { fresh = true }
+            }
+            let now = Win32.ticks()
+            if pending == 0 && now >= next {
+                for i in 1..5u64 { let _ = request.send(i) }
+                pending = 4
+                next = now+240
+            }
+            let r = tile(0,0,0,0)
+            if fresh && Ui.client(h,mut r) != 0 && r.right > 0 && r.bottom > 0 {
+                b.w = std.num.max(720, std.num.min(3000,r.right))
+                b.h = std.num.max(460, std.num.min(1900,r.bottom))
+                let c = b.render()
+                display(c,h)
+                if !folder.is_empty() {
+                    std.sys.Fs.write_atomic("$folder/$now.jpg",c.sheet.jpeg()) catch { std.sys.IoError { .. } => {} }
+                }
+                fresh = false
+            }
+            Win32.sleep(15)
+        }
+        let _ = request.send(0)
+        std.tasks.Task.join_ok(move worker)
+    }
+    std.sync.Channel.release(move request)
+    std.sync.Channel.release(move result)
+    0
+}

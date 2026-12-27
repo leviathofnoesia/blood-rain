@@ -1,0 +1,62 @@
+namespace blood_rain.win
+
+fn OptionState.apply_binding(mut s: OptionState) {
+    let .Some(i) = s.editing else { return }
+    let .Some(k) = command_key(i, s.keys.value) else {
+        s.note = "Use Ctrl, Alt or Win with one key, or F1 to F24."
+        return
+    }
+    for j in 0..8u64 {
+        if i == j || ((i >= 5 && i <= 6 && j >= 1 && j <= 4) || (j >= 5 && j <= 6 && i >= 1 && i <= 4)) { continue }
+        if k.mods == s.o.keys[j].mods && k.code == s.o.keys[j].code {
+            s.note = "Already used for ${COMMANDS[j]}."
+            return
+        }
+    }
+    s.o.keys[i] = move k
+    s.editing = .None
+    s.recording = false
+    s.note = ""
+}
+
+fn OptionState.available_keys(mut s: OptionState, saved: Vec<Shortcut>) -> bool needs { Ui } {
+    for i in [0u64, 5, 6, 7] {
+        let k = s.o.keys[i]
+        if k.code == 0 || (k.mods == saved[i].mods && k.code == saved[i].code) { continue }
+        if !k.available() { s.note = "${COMMANDS[i]}: ${k.label} is in use. Choose another shortcut."; return false }
+    }
+    true
+}
+
+fn OptionState.draw_bindings(s: OptionState, mut v: ui.View<OptionMsg>) {
+    if s.editing is .Some(i) {
+        page(mut v, s.beat, COMMANDS[i], |mut v| {
+            if s.recording {
+                v.text("listen", "Press your shortcut now", v.style(words_style(17.0, true, false)))
+                big(mut v, s.beat.theme, "cancel", "Stop recording", false, .Record)
+            } else {
+                ui.kit.field(mut v, "shortcut", "Type a shortcut", s.keys, .Dark, |move c| .Custom(move c))
+                big(mut v, s.beat.theme, "record", "Record shortcut", false, .Record)
+                big(mut v, s.beat.theme, "reset", "Reset to ${DEFAULTS[i]}", false, .Reset)
+                if !s.note.is_empty() { v.text_box("error", s.note, .Fill, .Fixed(44.0), v.style(words_style(14.0, true, false))) }
+                actions(mut v, s.beat.theme, "Cancel", .Back, "Apply", .Apply)
+            }
+        })
+        return
+    }
+    page(mut v, s.beat, "Shortcuts", |mut v| {
+        v.scroll("keys", ui.Box { h: .Fill }) { mut v =>
+            v.col("list", ui.Box { gap: 8.0 }) { mut v =>
+                for i in 0..8u64 {
+                    v.row("key$i", ui.Box { gap: 12.0, h: .Fixed(40.0), align: .Center }) { mut v =>
+                        v.text_box("action", COMMANDS[i], .Fill, .Fixed(22.0), v.style(words_style(15.0, false, false)))
+                        if i == 0 && !s.edit_keys { v.text("fixed", "Set by BLOOD_RAIN_HOTKEY", v.style(words_style(13.0, false, true))) }
+                        else { ui.kit.button(mut v, "edit", s.o.keys[i].label, ui.kit.ButtonStyle { kind: .Secondary }, .Dark, .Edit(i)) }
+                    }
+                }
+                v.text_box("hint", "Talk, Send, Close and Quit work in the input box. Confirm and Decline apply to prompts. Esc twice always stops the task.", .Fill, .Fixed(60.0), v.style(words_style(14.0, false, true)))
+            }
+        }
+        actions(mut v, s.beat.theme, "Reset all", .Defaults, "Back to settings", .Back)
+    })
+}

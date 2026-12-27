@@ -28,11 +28,10 @@ pub enum Ask {
 }
 
 /// A settled picture on its way to the reading thread.
-pub struct Shot { moves: u64, windows: Vec<u64>, print: u64, grid: blood_rain.Grid, picture: blood_rain.Picture, desk: Vec<u8> }
+pub struct Shot { at: u64, moves: u64, windows: Vec<u64>, print: u64, grid: blood_rain.Grid, picture: blood_rain.Picture }
 
-/// A settled screen and its picture. `desk` is a small photo of the whole desktop, or empty when
-/// nothing but the window in front changed since the last one.
-pub struct Sight { screen: blood_rain.Screen, picture: blood_rain.Picture, view: blood_rain.View, desk: Vec<u8> }
+/// The current foreground view for the session.
+pub struct Sight { at: u64, screen: blood_rain.Screen, picture: blood_rain.Picture, view: blood_rain.View }
 
 pub linear struct Eyes { asks: std.sync.Channel<Ask>, shots: std.sync.Channel<Shot>, seen: std.sync.Channel<Sight>, finds: std.sync.Channel<blood_rain.Event>, home: u32 }
 
@@ -66,12 +65,18 @@ pub fn Eyes.release(move e: Eyes) {
 /// The watching thread. Runs until `shut`, and then ends `read` too.
 /// Takes the fields of `Eyes` one by one, because Blood lets channels cross threads but not a struct of them.
 pub fn watch(asks: std.sync.Channel<Ask>, shots: std.sync.Channel<Shot>, searches: std.sync.Channel<Search>, points: std.sync.Channel<Pointed>, finds: std.sync.Channel<blood_rain.Event>, home: u32) needs { std.tasks.Tasks, std.Unsafe, Win32, Gdi, Com, Frames } {
-    look(asks, shots, searches, points, finds, home)
+    let stream: std.sync.Channel<Sharing> = std.sync.Channel.unbounded()
+    watch_live(asks, shots, searches, points, finds, home, stream, std.sync.Atomic.new(0u64), false)
+    std.sync.Channel.release(move stream)
+}
+
+pub fn watch_live(asks: std.sync.Channel<Ask>, shots: std.sync.Channel<Shot>, searches: std.sync.Channel<Search>, points: std.sync.Channel<Pointed>, finds: std.sync.Channel<blood_rain.Event>, home: u32, stream: std.sync.Channel<Sharing>, ready: std.sync.Atomic<u64>, all: bool) needs { std.tasks.Tasks, std.Unsafe, Win32, Gdi, Com, Frames } {
+    look(asks, shots, searches, points, finds, home, stream, ready, all)
     std.sync.Channel.close(searches)
     std.sync.Channel.close(shots)
 }
 
-priv fn look(asks: std.sync.Channel<Ask>, shots: std.sync.Channel<Shot>, searches: std.sync.Channel<Search>, points: std.sync.Channel<Pointed>, finds: std.sync.Channel<blood_rain.Event>, home: u32) needs { std.tasks.Tasks, std.Unsafe, Win32, Gdi, Com, Frames } {
+priv fn look(asks: std.sync.Channel<Ask>, shots: std.sync.Channel<Shot>, searches: std.sync.Channel<Search>, points: std.sync.Channel<Pointed>, finds: std.sync.Channel<blood_rain.Event>, home: u32, stream: std.sync.Channel<Sharing>, ready: std.sync.Atomic<u64>, all: bool) needs { std.tasks.Tasks, std.Unsafe, Win32, Gdi, Com, Frames } {
     // A look stays owed until it is answered, even if nothing is in front for a moment.
     let (moves, owed, asked_at) = (0u64, false, 0u64)
     // Nothing of ours is under way, so the screen as it is now will do. The person is waiting.
@@ -80,20 +85,36 @@ priv fn look(asks: std.sync.Channel<Ask>, shots: std.sync.Channel<Shot>, searche
     let seeks: Vec<blood_rain.Seek> = Vec.new()
     let last: Vec<Last> = Vec.new()
     let hunts: Vec<Hunt> = Vec.new()
+    let next_frame = 0u64
     let motion = blood_rain.Motion.new()
     let live = Live.new()
     defer live.close()
-    let _ = live.watch(0)
     loop {
         let ask: Option<Ask> = .None
         if moves == 0 {
-            // Nobody asked for anything, so do not look. The feed stays open, because opening it takes 0.3 s.
+            // Open the feed only when a session asks for its first look.
             let a = asks.recv() catch { std.sync.ChannelClosed { .. } => return }
             ask = .Some(move a)
         } else if asks.try_recv() is .Ok(a) { ask = .Some(move a) }
         if move ask is .Some(a) {
             match move a {
-                .Look { moves: m, acted } => { moves = m; owed = m != 0; rush = owed && !acted; asked_at = Win32.ticks(); waiting = 0; if m == 0 { told = 0 } }
+                .Look { moves: m, acted } => {
+                    moves = m
+                    owed = m != 0
+                    rush = owed && !acted
+                    asked_at = Win32.ticks()
+                    waiting = 0
+                    if m == 0 {
+                        told = 0
+                        again = 0
+                        motion = blood_rain.Motion.new()
+                        last.clear()
+                        hunts.clear()
+                        seeks.clear()
+                        live.close()
+                        live = Live.new()
+                    }
+                }
                 .Watch { seeks: s } => { 
                     seeks = move s
                     last.clear()
@@ -119,6 +140,15 @@ priv fn look(asks: std.sync.Channel<Ask>, shots: std.sync.Channel<Shot>, searche
         compare_at = Win32.ticks() + BUSY_TICK_MS
         let windows = windows_in_front()
         let .Some(picture) = live.crop(windows) else { continue }
+        let until = ready.load(.Acquire)
+        if until != 0 {
+            let at = Win32.ticks()
+            if at >= next_frame && at < until {
+                ready.store(0, .Release)
+                next_frame = at + 1000
+                let _ = stream.send(.Frame { until, at, picture: if all { live.desk.clone() } else { picture.clone() } })
+            }
+        }
         let calm = motion.saw(move picture)
         let now = Win32.ticks()
         let moved = windows[0] != told
@@ -136,8 +166,7 @@ priv fn look(asks: std.sync.Channel<Ask>, shots: std.sync.Channel<Shot>, searche
         told = windows[0]
         let (print, grid) = motion.tell()
         let .Some(newest) = motion.last else { continue }
-        let desk: Vec<u8> = if moved { photo(live.desk, DESK_EDGE).0 } else { Vec.new() }
-        let _ = shots.send(Shot { moves, windows: move windows, print, grid: move grid, picture: newest.clone(), desk: move desk })
+        let _ = shots.send(Shot { at: now, moves, windows: move windows, print, grid: move grid, picture: newest.clone() })
     }
 }
 
@@ -180,7 +209,7 @@ priv const DOUBT_MS: u64 = 1000
 priv fn hunt(mut live: Live, seeks: Vec<blood_rain.Seek>, mut hunts: Vec<Hunt>, searches: std.sync.Channel<Search>, points: std.sync.Channel<Pointed>, finds: std.sync.Channel<blood_rain.Event>, home: u32) needs { std.tasks.Tasks, std.Unsafe, Win32, Gdi, Frames } {
     let now = Win32.ticks()
     while points.try_recv() is .Ok(answer) {
-        let Pointed { order, at, unsure, ok, picture } = move answer
+        let Pointed { usual, order, at, unsure, ok, picture } = move answer
         let n: Option<u64> = .None
         for i in 0..hunts.len() { if hunts[i].order == order { n = .Some(i) } }
         let .Some(i) = n else { continue }
@@ -202,23 +231,46 @@ priv fn hunt(mut live: Live, seeks: Vec<blood_rain.Seek>, mut hunts: Vec<Hunt>, 
         if at.is_none() { hunts[i].only_duds() }
         // Doubt about a thing that was plain to see a moment ago will pass.
         if unsure && now >= told + DOUBT_MS { let _ = finds.send(.Unsure { order }); let _ = Win32.post(home, SAW, 0, 0) }
-        hunts[i] = Hunt { asked: .Some(move picture), asked_at: now, waiting: false, at: kept, told, ok, moving, ..std.mem.replace(mut hunts[i], Hunt.new(order)) }
+        hunts[i] = Hunt { usual, asked: .Some(move picture), asked_at: now, waiting: false, at: kept, told, ok, moving, ..std.mem.replace(mut hunts[i], Hunt.new(order)) }
     }
+    let targets: Vec<Probe> = Vec.new()
+    let frame: Option<blood_rain.Picture> = .None
+    let front = Win32.ancestor(Win32.foreground(), 2)
     for k in seeks {
         let .Meant { words } = k.thing else { continue }
-        if k.window != Win32.ancestor(Win32.foreground(), 2) { continue }
+        if k.window != front { continue }
         let n: Option<u64> = .None
         for i in 0..hunts.len() { if hunts[i].order == k.order { n = .Some(i) } }
         if n.is_none() { hunts.push(Hunt.new(k.order)) }
         let i = n ?? hunts.len() - 1
         if hunts[i].waiting { continue }
-        let .Some(picture) = live.crop([k.window]) else { continue }
+        // Only unchanged labels can skip inference. Recheck their meaning at least once a second.
+        if k.follow && live.ok && !hunts[i].moving && now < hunts[i].asked_at + 1000 {
+            if hunts[i].at is .Some(patch) { if hunts[i].asked is .Some(old) {
+                live.refresh()
+                if old.same_label(live.desk, patch) {
+                    if now >= hunts[i].told + STILL_MS {
+                        hunts[i].told = now
+                        let _ = finds.send(.Found { order: k.order, window: front, at: patch.at, seen: now })
+                        let _ = Win32.post(home, SAW, 0, 0)
+                    }
+                    continue
+                }
+            } }
+        }
+        if frame.is_none() { frame = live.crop([front]) }
+        let .Some(picture) = frame else { break }
         let .Some(again) = hunts[i].next(now, picture) else { continue }
         if k.clicks { hunts[i].learn(now, picture, again) }
         let proofs: Option<Vec<Proof>> = if words.len() > 1 { hunts[i].test() } else { .None }
-        let _ = searches.send(Search { order: k.order, words: words.clone(), proofs: move proofs, picture: move picture, again: again || !hunts[i].duds.is_empty(), duds: [d.thing for d in hunts[i].duds] })
+        let shot = if seeks.len() == 1 {
+            let .Some(only) = std.mem.replace(mut frame, .None) else { break }
+            move only
+        } else { picture.clone() }
+        targets.push(Probe { usual: hunts[i].usual, order: k.order, words: words.clone(), proofs: move proofs, picture: move shot, again: again || !hunts[i].duds.is_empty(), duds: [d.thing for d in hunts[i].duds] })
         hunts[i] = Hunt { asked: .None, asked_at: now, waiting: true, again, ..std.mem.replace(mut hunts[i], Hunt.new(k.order)) }
     }
+    if !targets.is_empty() { let _ = searches.send(Search { targets: move targets }) }
 }
 
 /// The reading thread. Returns false if Windows has no UI Automation.
@@ -228,12 +280,7 @@ pub fn read(shots: std.sync.Channel<Shot>, seen: std.sync.Channel<Sight>, home: 
     let known: u64 = 0
     loop {
         let shot = shots.recv() catch { std.sync.ChannelClosed { .. } => break }
-        // Only the newest counts, but a photo of the desktop is sent once.
-        while shots.try_recv() is .Ok(s) {
-            let desk = if s.desk.is_empty() { std.mem.take(mut shot.desk) } else { s.desk.clone() }
-            shot = move s
-            shot.desk = move desk
-        }
+        while shots.try_recv() is .Ok(s) { shot = move s }
         let front = shot.windows[0]
         let found = names.read(shot.windows)
         // Browsers build their list of controls only once somebody asks. Wait until two reads agree.
@@ -255,9 +302,9 @@ pub fn read(shots: std.sync.Channel<Shot>, seen: std.sync.Channel<Sight>, home: 
         for c in controls { if !c.name.is_empty() && c.kind != "window" && c.kind != "page" { named += 1 } }
         if named < FEW { reader.read(shot.picture, mut controls) }
         for c in others(front) { controls.push(c.clone()) }
-        let Shot { moves, print, grid, picture, desk, .. } = move shot
+        let Shot { at, moves, print, grid, picture, .. } = move shot
         let view = view_of(picture, LONG_EDGE)
-        let _ = seen.send(Sight { screen: blood_rain.Screen { moves, window: front, print, focus, grid: move grid, controls: move controls }, picture: move picture, view, desk: move desk })
+        let _ = seen.send(Sight { at, screen: blood_rain.Screen { moves, window: front, print, focus, grid: move grid, controls: move controls }, picture: move picture, view })
         let _ = Win32.post(home, SAW, 0, 0)
     }
     names.close()

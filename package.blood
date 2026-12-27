@@ -2,25 +2,33 @@ Package {
     name: "blood_rain"
     version: "0.5.1"
     deps: [
+        Dep { name: "psychoscript", source: .Path { path: "vendor/psychoscript" }, caps: [] }
+        Dep { name: "mcp", source: .Blood }
+        Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
         Dep { name: "ui.tokens", source: .Blood }
     ]
     ffi: Ffi {
         symbols: [
+            "CreateDesktopW", "OpenDesktopW", "CloseDesktop", "SetThreadDesktop", "GetThreadDesktop",
+            "CreateEventW", "OpenEventW", "SetEvent", "ResetEvent", "ResumeThread", "TerminateProcess",
+            "PrintWindow", "SendMessageTimeoutW", "GetDC", "ReleaseDC", "BitBlt", "IsWindow",
             "blood_rain_hook_mouse", "blood_rain_hook_keys", "blood_rain_hand", "CreateThread", "GetMessageW",
+            "blood_rain_frame", "SetWindowSubclass", "DefSubclassProc", "GetClientRect", "ScreenToClient", "IsZoomed",
+            "blood_rain_tray_proc", "CallWindowProcW",
             "SendInput", "SetWindowsHookExW", "UnhookWindowsHookEx", "CallNextHookEx",
             "PeekMessageW", "PostThreadMessageW", "TranslateMessage", "DispatchMessageW", "MsgWaitForMultipleObjects",
             "GetModuleHandleW", "GetCurrentThreadId", "GetLocalTime", "GetSystemMetrics", "GetCursorPos", "SetCursorPos",
-            "GetAsyncKeyState", "WindowFromPoint", "GetAncestor", "GetForegroundWindow", "GetWindowThreadProcessId",
+            "GetAsyncKeyState", "GetKeyState", "WindowFromPoint", "GetAncestor", "GetForegroundWindow", "GetWindowThreadProcessId",
             "SetProcessDpiAwarenessContext", "OpenProcess", "QueryFullProcessImageNameW", "GetCurrentProcessId", "OpenProcessToken", "CloseHandle",
             "GetWindowTextW", "GetClassNameW", "Sleep", "ExitProcess",
             "CreateCompatibleDC", "DeleteDC", "SelectObject", "DeleteObject",
             "SwitchToThisWindow", "GetWindowLongPtrW", "CreateDXGIFactory1", "D3D11CreateDevice", "RtlMoveMemory", "GetWindow", "GetTopWindow", "IsWindowVisible", "DwmGetWindowAttribute",
-            "@indirect", "CoInitializeEx", "CoUninitialize", "CoCreateInstance", "SysFreeString", "VariantClear",
+            "@indirect", "SHGetKnownFolderItem", "CoTaskMemFree", "CoInitializeEx", "CoUninitialize", "CoCreateInstance", "SysFreeString", "VariantClear",
             "CreateDIBSection", "UpdateLayeredWindow", "SetWindowPos", "SetWindowLongPtrW", "SetWindowDisplayAffinity", "CreateFontW",
             "RegisterHotKey", "UnregisterHotKey", "MonitorFromWindow", "MonitorFromPoint", "GetMonitorInfoW", "GetDpiForWindow",
-            "CreateWindowExW", "DestroyWindow", "SendMessageW", "SetForegroundWindow", "GetActiveWindow", "ShowWindow",
+            "CreateWindowExW", "DestroyWindow", "SendMessageW", "SetForegroundWindow", "GetActiveWindow", "ShowWindow", "ShowWindowAsync", "IsIconic",
             "GetConsoleProcessList", "FreeConsole", "MessageBoxW",
             "WinHttpOpen", "WinHttpConnect", "WinHttpOpenRequest", "WinHttpSetTimeouts", "WinHttpSetOption", "WinHttpSendRequest",
             "WinHttpReceiveResponse", "WinHttpQueryHeaders", "WinHttpReadData", "WinHttpCloseHandle", "WinHttpWebSocketCompleteUpgrade", "WinHttpWebSocketSend", "WinHttpWebSocketReceive", "GetLastError",
@@ -28,13 +36,13 @@ Package {
             "CreateProcessW", "WaitForSingleObject", "GetExitCodeProcess", "ShellExecuteW", "CreateJobObjectW", "SetInformationJobObject", "AssignProcessToJobObject",
             "D3DCompile", "DCompositionCreateDevice", "PlaySoundW", "SystemParametersInfoW",
             "RegSetKeyValueW", "RegGetValueW", "RegDeleteKeyValueW", "RegDeleteTreeW", "SHGetFolderPathW", "FindWindowW", "CreateMutexW", "ReleaseMutex", "PostMessageW", "AllowSetForegroundWindow",
-            "Shell_NotifyIconW", "LoadIconW", "CreatePopupMenu", "AppendMenuW", "TrackPopupMenu", "DestroyMenu",
+            "Shell_NotifyIconW", "LoadIconW", "CreateIcon", "DestroyIcon", "CreatePopupMenu", "AppendMenuW", "TrackPopupMenu", "GetDoubleClickTime", "DestroyMenu",
             "CryptProtectData", "CryptUnprotectData", "LocalAlloc", "LocalFree", "AttachConsole",
             "BeginUpdateResourceW", "UpdateResourceW", "EndUpdateResourceW",
             // Used only by test/hands.blood, which opens its own window.
             "GetWindowRect", "GetLastInputInfo", "QueryPerformanceCounter", "QueryPerformanceFrequency",
         ]
         // With libvcruntime nobody needs to install the C++ runtime of Microsoft first.
-        windows: Link { libs: ["libvcruntime", "user32", "shell32", "advapi32", "gdi32", "dwmapi", "ole32", "oleaut32", "winhttp", "ws2_32", "dxgi", "d3d11", "d3dcompiler", "dcomp", "winmm", "crypt32"] }
+        windows: Link { libs: ["libvcruntime", "user32", "comctl32", "shell32", "advapi32", "gdi32", "dwmapi", "ole32", "oleaut32", "winhttp", "ws2_32", "dxgi", "d3d11", "d3dcompiler", "dcomp", "winmm", "crypt32"] }
     }
 }

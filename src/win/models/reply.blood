@@ -13,9 +13,9 @@ priv fn read_call(job: Job, name: str, args: str) -> blood_rain.Written {
 pub fn needs_count(words: str, story: blood_rain.Story) -> bool { std.text.lower(words).contains("how many") && !story.told(COUNT_HELP) }
 
 /// The calls so far, in order. Those before `next` were handed over, and `count` of them do something. `over` once the model said that this is all.
-pub struct Reply { names: Vec<str>, args: Vec<str>, next: u64, count: u64, over: bool }
+pub struct Reply { bill: Receipt, names: Vec<str>, args: Vec<str>, next: u64, count: u64, over: bool }
 
-pub fn Reply.new() -> Reply { Reply { names: Vec.new(), args: Vec.new(), next: 0, count: 0, over: false } }
+pub fn Reply.new() -> Reply { Reply { bill: blank_receipt(), names: Vec.new(), args: Vec.new(), next: 0, count: 0, over: false } }
 
 /// Hands over the calls that are complete, or all of them with `last`. Gives the end of the plan once it is there.
 pub fn Reply.hand_over(mut r: Reply, job: Job, heard: std.sync.Channel<Heard>, home: u32, last: bool) -> Option<Heard> needs { Win32 } {
@@ -25,8 +25,25 @@ pub fn Reply.hand_over(mut r: Reply, job: Job, heard: std.sync.Channel<Heard>, h
         if !last && (name.is_empty() || !complete(args)) { return .None }
         r.next += 1
         if name.is_empty() && args.is_empty() { continue }
+        if name == "track" {
+            let .Some(orders) = blood_rain.tracks(args, job.view) else {
+                return .Some(Heard { event: .Garbled { request, call: "track needs 2 to 12 distinct short labels, each with a visual description in what." }, trouble: "" })
+            }
+            for order in move orders {
+                r.count += 1
+                let line = blood_rain.Line { n: request * 1000 + r.count, op: .Order { order: move order }, at: .Named { name: "" }, careful: false }
+                let _ = heard.send(Heard { event: .Planned { request, line: move line }, trouble: "" })
+            }
+            let _ = Win32.post(home, SAW, 0, 0)
+            continue
+        }
         match read_call(job, name, args) {
-            .Rest => return .Some(Heard { event: .PlanEnd { request, rest: true }, trouble: "" })
+            .Rest => {
+                if reviewed(args) is .Some(keep) {
+                    let _ = heard.send(Heard { event: .Review { request, keep }, trouble: "" })
+                }
+                return .Some(Heard { event: .PlanEnd { request, rest: true }, trouble: "" })
+            }
             .Bad { why } => return .Some(Heard { event: .Garbled { request, call: "$name $args. $why" }, trouble: "" })
             .Do { op, at, careful } => {
                 r.count += 1
@@ -45,6 +62,7 @@ fn Reply.read_rows(mut r: Reply, text: str, plan: bool) -> str {
         let data = std.text.trim(row[5..row.len()])
         if data == "[DONE]" { if !plan { r.over = true }; break }
         let v = std.json.Value.parse(data) catch { std.json.Bad { .. } => continue }
+        r.bill.read(v)
         if plan { let bad = r.follow(v); if !bad.is_empty() { return bad }; continue }
         if v.get_view("error") is .Some(_) { return "The model stopped. ${complaint(data)}" }
         r.gather(v)
@@ -90,4 +108,21 @@ priv fn complete(text: str) -> bool {
     let parsed = std.json.Value.parse(t) catch { std.json.Bad { .. } => return false }
     let _ = parsed
     true
+}
+
+/// Only accept references to observed steps. A model cannot write free text into memory.
+pub fn reviewed(args: str) -> Option<Vec<u64>> {
+    let v = std.json.Value.parse(args) catch { std.json.Bad { .. } => return .None }
+    if !(v.get_view("verified")?.as_bool()?) { return .None }
+    let steps = v.get_view("keep")?
+    if steps.len() == 0 || steps.len() > 32 { return .None }
+    let keep: Vec<u64> = []
+    let previous = 0u64
+    for i in 0..steps.len() {
+        let n = steps.at_view(i)?.as_i64()?
+        if n < 1 || n > 32 || n.to_u64() <= previous { return .None }
+        previous = n.to_u64()
+        keep.push(previous)
+    }
+    .Some(move keep)
 }

@@ -21,7 +21,7 @@ priv const QUIET: u64 = 1500
 pub linear struct Guest { child: std.sys.IoChild, got: std.bytes.Bytes, quiet: u64, lost: bool }
 
 /// One thing it said. `Done` ends each question.
-pub enum Told { Text { piece: str }, Done { trouble: str }, Nothing, Gone }
+pub enum Told { Text { piece: str }, Done { trouble: str, bill: Receipt }, Nothing, Gone }
 
 /// True if the settings name Claude Code.
 pub fn Model.is_guest(m: Model) -> bool { m.url == "claude" }
@@ -83,13 +83,13 @@ fn Guest.hear_soon(mut g: Guest) -> Vec<Told> {
     g.hear()
 }
 
-/// Asks something. `pictures` are JPEGs, the second one with `DESK_HELP`.
+/// Asks something. `pictures` are JPEGs.
 fn Guest.ask(mut g: Guest, words: str, pictures: Vec<Vec<u8>>) { g.say(claude_question(words, pictures)) }
 
 /// Waits for the end of a question, and gives what went wrong in it.
 fn Guest.settle(mut g: Guest) -> str {
     g.quiet = 0
-    loop { for t in g.hear_soon() { match t { .Done { trouble } => return trouble.clone(), .Gone => return GONE, _ => {} } } }
+    loop { for t in g.hear_soon() { match t { .Done { trouble, .. } => return trouble.clone(), .Gone => return GONE, _ => {} } } }
 }
 
 /// Forgets the question that is over.
@@ -103,9 +103,10 @@ fn Guest.stop(mut g: Guest) {
 }
 
 /// Reads one answer and hands over each call as soon as its line is whole.
-priv fn Guest.answer(mut g: Guest, job: Job, heard: std.sync.Channel<Heard>, wanted: std.sync.Atomic<u64>, home: u32) -> Heard needs { Win32 } {
+priv fn Guest.answer(mut g: Guest, job: Job, heard: std.sync.Channel<Heard>, wanted: std.sync.Atomic<u64>, home: u32, notices: std.sync.Channel<Notice>, pictures: bool) -> Heard needs { Win32 } {
     let request = job.request
     let (reply, line) = (Reply.new(), "")
+    defer { let bill = reply.bill.clone(); bill.record(notices, job, pictures, reply, 200) }
     loop {
         if wanted.load(.Acquire) != request { g.stop(); return broke(request, "") }
         // Its end can come together with the call that ends the plan, and then there is nothing left to stop.
@@ -120,7 +121,8 @@ priv fn Guest.answer(mut g: Guest, job: Job, heard: std.sync.Channel<Heard>, wan
                     for r in rows { reply.add_line(r) }
                     early = reply.hand_over(job, heard, home, false)
                 }
-                .Done { trouble } => {
+                .Done { trouble, bill } => {
+                    reply.bill = bill.clone()
                     g.forget()
                     if early is .Some(end) { return end }
                     if !trouble.is_empty() { return broke(request, it_says(trouble)) }
@@ -135,7 +137,7 @@ priv fn Guest.answer(mut g: Guest, job: Job, heard: std.sync.Channel<Heard>, wan
 }
 
 /// Like `think`, but with a guest. One of these threads is enough, because it lets go of an old question at once.
-pub fn think_with_guest(m: Model, fast: Model, jobs: std.sync.Channel<Call>, heard: std.sync.Channel<Heard>, wanted: std.sync.Atomic<u64>, home: u32) needs { std.tasks.Tasks, std.Unsafe, std.sys.Env, std.sys.Process, Win32, Sockets, Http } {
+pub fn think_with_guest(m: Model, fast: Model, notices: std.sync.Channel<Notice>, jobs: std.sync.Channel<Call>, heard: std.sync.Channel<Heard>, wanted: std.sync.Atomic<u64>, home: u32) needs { std.tasks.Tasks, std.Unsafe, std.sys.Env, std.sys.Process, Win32, Sockets, Http } {
     let g = Guest.open(m) catch { std.sys.IoError { .. } => return }
     let quick = Fast.open(fast, PICK_MS)
     quick.warm()
@@ -156,8 +158,8 @@ pub fn think_with_guest(m: Model, fast: Model, jobs: std.sync.Channel<Call>, hea
             } }
         }
         g.ask(job.story, job.pictures(m))
-        if quickly && job.first && glance(quick, job, heard, home) { g.stop(); continue }
-        let _ = heard.send(g.answer(job, heard, wanted, home))
+        if quickly && job.first && glance(quick, job, heard, home) { let bill = blank_receipt(); bill.record(notices, job, m.pictures, Reply.new(), 200); g.stop(); continue }
+        let _ = heard.send(g.answer(job, heard, wanted, home, notices, m.pictures))
         let _ = Win32.post(home, SAW, 0, 0)
     }
     quick.close()

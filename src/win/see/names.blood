@@ -7,6 +7,11 @@ namespace blood_rain.win
 
 /// COM methods are called by address. Each op here is one method shape, not one method.
 pub shareable extern service Com {
+    fn folder(id: Guid, flags: u32, token: u64, kind: Guid, mut out: u64) -> i32 = "SHGetKnownFolderItem";
+    fn free_item(p: u64) = "CoTaskMemFree";
+    @indirect fn children(fp: u64, this: u64, ctx: u64, handler: Guid, kind: Guid, mut out: u64) -> i32;
+    @indirect fn next_item(fp: u64, this: u64, count: u32, mut out: u64, fetched: u64) -> i32;
+    @indirect fn item_name(fp: u64, this: u64, how: u32, mut out: u64) -> i32;
     fn init(reserved: u64, how: u32) -> i32 = "CoInitializeEx";
     fn uninit() = "CoUninitialize";
     fn make(class: Guid, outer: u64, where_: u32, kind: Guid, mut out: u64) -> i32 = "CoCreateInstance";

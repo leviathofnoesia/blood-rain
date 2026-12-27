@@ -1,0 +1,192 @@
+/// Ossicle, the offline speech engine for Parakeet Unified English.
+namespace blood_rain.speech
+
+struct State { h: Vec<f32>, c: Vec<f32> }
+
+fn Network.recurrent(m: Network, matrix: u64, x: [f32], bias: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
+    let w = m.decoder[matrix].view_of()
+    let out: Vec<f32> = Vec.filled(w.len / 640, 0.0)
+    std.tasks.par_for_chunks_mut(mut out, 320) { group, dots =>
+        for i in 0..dots.len / 8 {
+            let row = group * 320 + i * 8
+            let acc = std.simd.f32x8.splat(0.0)
+            if row + 8 <= bias.len { acc = std.simd.f32x8.load_slice(bias, row) }
+            else if row < bias.len { acc = std.simd.f32x8.splat(bias[row]) }
+            for j in 0..640u64 {
+                acc = std.simd.f32x8.fma(std.simd.f32x8.load_slice(w, row * 640 + j * 8), std.simd.f32x8.splat(x[j]), acc)
+            }
+            std.simd.f32x8.store_slice(acc, mut dots, i * 8)
+        }
+    }
+    out
+}
+
+fn Network.predict(m: Network, token: u64, mut state: State) -> Vec<f32> needs { std.tasks.Tasks } {
+    let x: Vec<f32> = Vec.filled(640, 0.0)
+    if token != 1024 { m.row(m.tensor("pred.embed.weight"), token, mut x) }
+    for l in 0..2u64 {
+        let name = "pred.lstm.$l"
+        let a = m.recurrent(l * 2, x, m.values("$name.bias"))
+        let h = m.recurrent(l * 2 + 1, state.h.view_of()[l * 640..(l + 1) * 640], [])
+        for j in 0..2560u64 { a[j] += h[j] }
+        for j in 0..640u64 {
+            let i = l * 640 + j
+            let cell = sigmoid(a[j + 640]) * state.c[i] + sigmoid(a[j]) * std.f32.tanh(a[j + 1280])
+            state.c[i] = cell
+            x[j] = sigmoid(a[j + 1920]) * std.f32.tanh(cell)
+            state.h[i] = x[j]
+        }
+    }
+    m.recurrent(4, x, m.values("joint.pred.bias"))
+}
+
+fn Network.decode(m: Network, encoded: [f32]) -> str needs { std.tasks.Tasks } {
+    let state = State { h: Vec.filled(1280, 0.0), c: Vec.filled(1280, 0.0) }
+    let pred = m.predict(1024, mut state)
+    let x: Vec<f32> = Vec.filled(640, 0.0)
+    let bias = m.values("joint.out.bias")
+    let text = ""
+    for t in 0..encoded.len / 640 {
+        for _ in 0..10u64 {
+            for j in 0..640u64 { x[j] = std.num.max(0.0, encoded[t * 640 + j] + pred[j]) }
+            let scores = m.recurrent(5, x, bias)
+            let best: u64 = 0
+            for i in 1..1025u64 { if scores[i] > scores[best] { best = i } }
+            if best == 1024 { break }
+            text.push(m.tokens[best])
+            pred = m.predict(best, mut state)
+        }
+    }
+    std.text.trim(text.replace("\u{2581}", " "))
+}
+
+fn pcm16(wav: [u8]) -> Option<Vec<f32>> {
+    if wav.len < 44 || std.text.from_utf8_lossy(wav[0..4]) != "RIFF" || std.text.from_utf8_lossy(wav[8..12]) != "WAVE" { return .None }
+    let p: u64 = 12
+    let valid = false
+    while p + 8 <= wav.len {
+        let name = std.text.from_utf8_lossy(wav[p..p + 4])
+        p += 4
+        let size = word(wav, mut p, 4)
+        if size > wav.len - p { return .None }
+        let end = p + size
+        if name == "fmt " && size >= 16 {
+            if word(wav, mut p, 2) != 1 || word(wav, mut p, 2) != 1 || word(wav, mut p, 4) != 16000 { return .None }
+            p += 6
+            valid = word(wav, mut p, 2) == 16
+        }
+        if name == "data" && valid && size >= 800 && size <= 800000 {
+            let pcm: Vec<f32> = Vec.filled(size / 2, 0.0)
+            for i in 0..pcm.len() {
+                let s = word(wav, mut p, 2).to_i32()
+                pcm[i] = (if s >= 32768 { s - 65536 } else { s }).to_f32() / 32768.0
+            }
+            return .Some(move pcm)
+        }
+        p = end + size % 2
+    }
+    .None
+}
+
+pub fn load(path: str) -> Option<Network> needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return .None }
+    network(move raw)
+}
+
+pub fn Network.recognize(m: Network, samples: [i16]) -> str needs { std.tasks.Tasks } {
+    if samples.len < 400 { return "" }
+    let pcm: Vec<f32> = Vec.filled(samples.len, 0.0)
+    for i in 0..samples.len { pcm[i] = samples[i].to_f32() / 32768.0 }
+    m.decode(m.encode(pcm))
+}
+
+priv fn write_f32s(path: str, values: [f32]) -> bool needs { std.sys.Fs } {
+    let bytes: Vec<u8> = Vec.new()
+    for value in values {
+        let bits = std.f32.to_bits(value)
+        for j in 0..4u32 { bytes.push(((bits >> (j * 8)) & 255).to_u8()) }
+    }
+    std.sys.Fs.write(path, bytes) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+priv fn read_f32s(path: str, width: u64) -> Option<Vec<f32>> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return .None }
+    if bytes.is_empty() || bytes.len() % (width * 4) != 0 || bytes.len() > 320 * width * 4 { return .None }
+    let frames: Vec<f32> = Vec.filled(bytes.len() / 4, 0.0)
+    let at: u64 = 0
+    for j in 0..frames.len() { frames[j] = std.f32.from_bits(word(bytes, mut at, 4).to_u32()) }
+    .Some(move frames)
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let mode = std.sys.Env.arg(1) ?? ""
+    if mode == "--replay" {
+        let .Some(model) = load(std.sys.Env.arg(0) ?? "") else { return 2 }
+        let i: u64 = 2
+        while std.sys.Env.arg(i) is .Some(path) {
+            let .Some(frames) = read_f32s(path, 640) else { return 2 }
+            let text = provide { std.tasks.PoolTasks } { model.search(frames) }
+            std.sys.Stdio.write_out("$text\n") catch { std.sys.IoError { .. } => return 1 }
+            i += 1
+        }
+        return if i > 2 { 0 } else { 2 }
+    }
+    if mode == "--encode-blocks-list" {
+        let list_bytes = std.sys.Fs.read(std.sys.Env.arg(2) ?? "") catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Cannot read pairs list."); return 2 } }
+        let .Some(model) = load(std.sys.Env.arg(0) ?? "") else { std.sys.Stdio.eprintln("Cannot load model."); return 2 }
+        let list_text = std.text.from_utf8_lossy(list_bytes)
+        for raw_line in list_text.split("\n") {
+            let line = std.text.trim(raw_line)
+            if line.is_empty() { continue }
+            let parts: Vec<str> = Vec.new()
+            for p in line.split("\t") { parts.push(p.clone()) }
+            if parts.len() != 2 { std.sys.Stdio.eprintln("Bad pair line: $line"); return 2 }
+            let (wav_path, out_path) = (parts[0].clone(), parts[1].clone())
+            let already = std.sys.Fs.exists(out_path) catch { std.sys.IoError { .. } => false }
+            if already {
+                std.sys.Stdio.write_out("SKIP\t$out_path\n") catch { std.sys.IoError { .. } => return 1 }
+                continue
+            }
+            let wav = std.sys.Fs.read(wav_path) catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Cannot read wav: $wav_path"); return 1 } }
+            let .Some(pcm) = pcm16(wav) else { std.sys.Stdio.eprintln("Bad wav: $wav_path"); return 2 }
+            let h = provide { std.tasks.PoolTasks } { model.encode_blocks(pcm) }
+            if !write_f32s(out_path, h) { std.sys.Stdio.eprintln("Cannot write: $out_path"); return 1 }
+            let frames = h.len() / 1024
+            std.sys.Stdio.write_out("OK\t$frames\t$out_path\n") catch { std.sys.IoError { .. } => return 1 }
+        }
+        return 0
+    }
+    if mode == "--replay-blocks" {
+        let arg2 = std.sys.Env.arg(2) ?? ""
+        let search = arg2 != "--greedy"
+        let list_arg: u64 = if arg2 == "--greedy" || arg2 == "--beam" { 3 } else { 2 }
+        let list_bytes = std.sys.Fs.read(std.sys.Env.arg(list_arg) ?? "") catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Cannot read list."); return 2 } }
+        let .Some(model) = load(std.sys.Env.arg(0) ?? "") else { std.sys.Stdio.eprintln("Cannot load model."); return 2 }
+        let list_text = std.text.from_utf8_lossy(list_bytes)
+        for raw_line in list_text.split("\n") {
+            let path = std.text.trim(raw_line)
+            if path.is_empty() { continue }
+            let .Some(frames) = read_f32s(path, 1024) else { std.sys.Stdio.eprintln("Bad h23: $path"); return 2 }
+            let text = provide { std.tasks.PoolTasks } {
+                let encoded = model.linear("joint.enc", frames, frames.len() / 1024)
+                if search { model.search(encoded) } else { model.decode(encoded) }
+            }
+            std.sys.Stdio.write_out("$text\n") catch { std.sys.IoError { .. } => return 1 }
+        }
+        return 0
+    }
+    let wav = std.sys.Fs.read(mode) catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("speech <model.gguf> <clip.wav>"); return 2 } }
+    let .Some(pcm) = pcm16(wav) else { std.sys.Stdio.eprintln("Expected 16 kHz mono PCM16 WAV, up to 25 seconds."); return 2 }
+    let raw = std.sys.Fs.read(std.sys.Env.arg(0) ?? "") catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Cannot read model."); return 2 } }
+    let .Some(m) = network(move raw) else { std.sys.Stdio.eprintln("Expected Parakeet Unified EN 0.6B Q8_0."); return 2 }
+    let encoded = provide { std.tasks.PoolTasks } { m.encode(pcm) }
+    // Optional frozen joint inputs for offline output-layer training. No app path writes these.
+    if std.sys.Env.arg(2) is .Some(path) {
+        if !write_f32s(path, encoded) { return 1 }
+    }
+    let search = (std.sys.Env.arg(3) ?? "") == "--beam"
+    let text = provide { std.tasks.PoolTasks } { if search { m.search(encoded) } else { m.decode(encoded) } }
+    std.sys.Stdio.write_out("$text\n") catch { std.sys.IoError { .. } => return 1 }
+    0
+}

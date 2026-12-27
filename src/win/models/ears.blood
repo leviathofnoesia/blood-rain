@@ -1,5 +1,5 @@
 /// Listens to the microphone and turns speech into words with any transcription server.
-/// The microphone is open only while `wanted` is 1.
+/// The microphone is open only while `wanted` is nonzero.
 namespace blood_rain.win
 
 @repr(C) @derive(Copy) priv struct Sound { kind: u16, channels: u16, rate: u32, bytes: u32, block: u16, bits: u16, more: u16 }
@@ -18,10 +18,10 @@ pub shareable extern service Mic {
 /// `id` counts sentences. An early one without words says that a sentence has begun.
 pub struct Said { id: u64, text: str, early: bool, still: bool, trouble: str }
 
-priv struct Tap { device: u64, client: u64, feed: u64 }
+struct Tap { device: u64, client: u64, feed: u64 }
 
 /// Opens the default microphone. Windows itself converts the sound to what we need.
-priv fn Tap.open() -> Option<Tap> needs { std.Unsafe, Com, Mic } {
+fn Tap.open() -> Option<Tap> needs { std.Unsafe, Com, Mic } {
     let (all, device, client, feed) = (0u64, 0u64, 0u64, 0u64)
     let _ = Com.make(Guid { a: 0xBCDE0395, b: 0xE52F, c: 0x467C, d: 0x2E69919257C43D8E }, 0, 23, Guid { a: 0xA95664D2, b: 0x9614, c: 0x4F35, d: 0xE61736B68DDE46A7 }, mut all)
     if all != 0 { let _ = Mic.device(method(all, 4), all, 1, 0, mut device) }
@@ -35,13 +35,13 @@ priv fn Tap.open() -> Option<Tap> needs { std.Unsafe, Com, Mic } {
     .Some(t)
 }
 
-priv fn Tap.close(t: Tap) needs { std.Unsafe, Com } {
+fn Tap.close(t: Tap) needs { std.Unsafe, Com } {
     if t.feed != 0 { let _ = Com.plain(method(t.client, 11), t.client) }
     for x in [t.feed, t.client, t.device] { release(x) }
 }
 
 /// All the sound since the last call. `.None` if the microphone is gone.
-priv fn Tap.take(t: Tap) -> Option<Vec<i16>> needs { std.Unsafe, Com, Mic } {
+fn Tap.take(t: Tap) -> Option<Vec<i16>> needs { std.Unsafe, Com, Mic } {
     let out: Vec<i16> = Vec.new()
     loop {
         let n: u32 = 0
@@ -63,9 +63,16 @@ pub fn listen(step: u64, clips: std.sync.Channel<blood_rain.Clip>, guesses: std.
     let _ = Com.init(0, 0)
     let voice = blood_rain.Voice.every(step)
     let tap: Option<Tap> = .None
+    let opened: u64 = 0
     while !clips.is_closed() {
-        if wanted.load(.Acquire) == 0 {
-            if tap is .Some(t) { t.close(); tap = .None; voice = blood_rain.Voice { id: voice.id + 1, ..blood_rain.Voice.every(step) } }
+        let now = wanted.load(.Acquire)
+        if now != opened {
+            if tap is .Some(t) { t.close(); tap = .None }
+            opened = now
+            voice = blood_rain.Voice { id: opened, ..blood_rain.Voice.every(step) }
+            if opened != 0 && step == 0 { let _ = clips.send(blood_rain.Clip { id: opened, samples: Vec.new(), last: false, still: false }) }
+        }
+        if opened == 0 {
             Win32.sleep(50)
             continue
         }

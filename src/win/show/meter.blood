@@ -1,0 +1,16 @@
+namespace blood_rain.win
+
+fn Overlay.draw_meter(mut o: Overlay, mut c: Canvas, pad: i32, width: i32, y: i32, dpi: i32) needs { std.sys.Fs, Win32 } {
+    let m = o.meter
+    let accent = if m.percent() >= 100 || m.total.limited { RED } else { 0xFF000000 | palette(o.theme).light }
+    let small = font(13 * dpi / 96, false)
+    let line = 19 * dpi / 96
+    let top = y + 8 * dpi / 96
+    o.letters.write(mut c.sheet, m.tokens(), small, pad, top, width, WHITE)
+    o.letters.write(mut c.sheet, m.cost(), small, pad, top + line, width, SOFT)
+    o.letters.write(mut c.sheet, m.progress(), small, pad, top + 2 * line, width, WHITE)
+    let bar = Rect { left: pad, top: top + 3 * line, right: pad + width, bottom: top + 3 * line + 5 * dpi / 96 }
+    c.fill(bar, 2, KEY)
+    let fill = (std.num.min(m.percent(), 100).to_i32() * width) / 100
+    if fill > 0 { c.fill(Rect { right: pad + fill, ..bar }, 2, accent) }
+}

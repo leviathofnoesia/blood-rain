@@ -1,0 +1,157 @@
+/// The Unified English Q8_0 export. Check the header (including all shapes and offsets)
+/// before using its token table and tensor directory.
+namespace blood_rain.speech
+
+struct Tensor { name: str, at: u64, kind: u64, size: u64 }
+pub struct Network { raw: Vec<u8>, layers: Vec<Tensor>, tokens: Vec<str>, decoder: Vec<Vec<f32>> }
+
+fn word(b: [u8], mut p: u64, n: u64) -> u64 {
+    let x: u64 = 0
+    for i in 0..n { x |= b[p + i].to_u64() << (i * 8) }
+    p += n
+    x
+}
+
+fn string_in(b: [u8], mut p: u64) -> str {
+    let n = word(b, mut p, 8)
+    p += n
+    std.text.from_utf8_lossy(b[p - n..p])
+}
+
+fn network(move raw: Vec<u8>) -> Option<Network> {
+    if raw.len() != 731357568 { return .None }
+    let hash = std.crypto.sha256(raw.view_of()[0..87008])
+    if std.enc.hex_str(hash) != "362f106627eb9c53c8c454959f4218eb68d95d401ae73b30e045e4e3c5067f10" { return .None }
+    let p: u64 = 2890
+    let tokens: Vec<str> = Vec.new()
+    for _ in 0..1025u64 { tokens.push(string_in(raw, mut p)) }
+    p = 23298
+    let layers: Vec<Tensor> = Vec.new()
+    for _ in 0..961u64 {
+        let name = string_in(raw, mut p)
+        let dim = word(raw, mut p, 4)
+        let size: u64 = 1
+        for _ in 0..dim { size *= word(raw, mut p, 8) }
+        let kind = word(raw, mut p, 4)
+        let at = word(raw, mut p, 8) + 87008
+        layers.push(Tensor { name, at, kind, size })
+    }
+    let net = Network { raw: move raw, layers, tokens, decoder: [] }
+    // Decode recurrent matrices once. Each SIMD lane computes a different output
+    // in the original input order, including a padded group for the blank token.
+    for name in ["pred.lstm.0.Wx", "pred.lstm.0.Wh", "pred.lstm.1.Wx", "pred.lstm.1.Wh", "joint.pred.weight", "joint.out.weight"] {
+        let tensor = net.tensor(name)
+        let rows = tensor.size / 640
+        let packed: Vec<f32> = Vec.filled((rows + 7) / 8 * 8 * 640, 0.0)
+        let row: Vec<f32> = Vec.filled(640, 0.0)
+        for i in 0..rows {
+            net.row(tensor, i, mut row)
+            for j in 0..640u64 { packed[(i / 8 * 640 + j) * 8 + i % 8] = row[j] }
+        }
+        net.decoder.push(move packed)
+    }
+    .Some(move net)
+}
+
+fn Network.tensor(m: Network, name: str) -> Tensor {
+    for l in m.layers { if l.name == name { return l.clone() } }
+    Tensor { name: name.clone(), at: 0, kind: 0, size: 0 }
+}
+
+fn half(b: [u8], p: u64) -> f32 {
+    let bits = b[p].to_u32() + 256 * b[p + 1].to_u32()
+    let sign: f32 = if bits >= 32768 { -1.0 } else { 1.0 }
+    let v = bits & 32767
+    if v < 1024 { return sign * v.to_f32() / 16777216.0 }
+    sign * std.f32.from_bits((v << 13) + 939524096)
+}
+
+fn Network.values(m: Network, name: str) -> Vec<f32> {
+    let l = m.tensor(name)
+    let out: Vec<f32> = Vec.filled(l.size, 0.0)
+    let p = l.at
+    for i in 0..l.size { out[i] = std.f32.from_bits(word(m.raw, mut p, 4).to_u32()) }
+    out
+}
+
+fn Network.row(m: Network, l: Tensor, index: u64, mut out: [f32]) {
+    let b = m.raw.view_of()
+    let start = index * out.len
+    if l.kind == 8 {
+        for k in 0..out.len / 32 {
+            let at = l.at + (start / 32 + k) * 34
+            let scale = half(b, at)
+            for j in 0..32u64 {
+                let v = b[at + 2 + j].to_i32()
+                out[k * 32 + j] = scale * (if v > 127 { v - 256 } else { v }).to_f32()
+            }
+        }
+    } else if l.kind == 1 {
+        for i in 0..out.len { out[i] = half(b, l.at + (start + i) * 2) }
+    } else {
+        let at = l.at + start * 4
+        for i in 0..out.len { out[i] = std.f32.from_bits(word(b, mut at, 4).to_u32()) }
+    }
+}
+
+/// Reuse each weight across up to 32 frames without changing the sum order.
+fn Network.project(m: Network, name: str, x: [f32], frames: u64, bias: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
+    let l = m.tensor(name)
+    let width = x.len / frames
+    let cols = l.size / width
+    let out: Vec<f32> = Vec.filled(frames * cols, 0.0)
+    let stride = (frames + 7) / 8 * 8
+    let trans: Vec<f32> = Vec.filled(width * stride, 0.0)
+    for t in 0..frames { for j in 0..width { trans[j * stride + t] = x[t * width + j] } }
+    let packed: Vec<f32> = Vec.filled(cols * stride, 0.0)
+    let band = std.num.max(64u64, (cols + 7) / 8)
+    std.tasks.par_for_chunks_mut(mut packed, band * stride) { group, dots =>
+        let w: Vec<f32> = Vec.filled(width, 0.0)
+        for i in 0..dots.len / stride {
+            let c = group * band + i
+            m.row(l, c, mut w)
+            let t: u64 = 0
+            let initial = std.simd.f32x8.splat(if bias.len == 0 { 0.0 } else { bias[c] })
+            while t + 32 <= stride {
+                let (a, b, e, f) = (initial, initial, initial, initial)
+                for j in 0..width {
+                    let weight = std.simd.f32x8.splat(w[j])
+                    let at = j * stride + t
+                    a = std.simd.f32x8.fma(weight, std.simd.f32x8.load_slice(trans, at), a)
+                    b = std.simd.f32x8.fma(weight, std.simd.f32x8.load_slice(trans, at + 8), b)
+                    e = std.simd.f32x8.fma(weight, std.simd.f32x8.load_slice(trans, at + 16), e)
+                    f = std.simd.f32x8.fma(weight, std.simd.f32x8.load_slice(trans, at + 24), f)
+                }
+                let dst = i * stride + t
+                std.simd.f32x8.store_slice(a, mut dots, dst)
+                std.simd.f32x8.store_slice(b, mut dots, dst + 8)
+                std.simd.f32x8.store_slice(e, mut dots, dst + 16)
+                std.simd.f32x8.store_slice(f, mut dots, dst + 24)
+                t += 32
+            }
+            if t + 16 <= stride {
+                let (a, b) = (initial, initial)
+                for j in 0..width {
+                    let weight = std.simd.f32x8.splat(w[j])
+                    let at = j * stride + t
+                    a = std.simd.f32x8.fma(weight, std.simd.f32x8.load_slice(trans, at), a)
+                    b = std.simd.f32x8.fma(weight, std.simd.f32x8.load_slice(trans, at + 8), b)
+                }
+                std.simd.f32x8.store_slice(a, mut dots, i * stride + t)
+                std.simd.f32x8.store_slice(b, mut dots, i * stride + t + 8)
+                t += 16
+            }
+            if t < frames {
+                let acc = initial
+                for j in 0..width { acc = std.simd.f32x8.fma(std.simd.f32x8.splat(w[j]), std.simd.f32x8.load_slice(trans, j * stride + t), acc) }
+                std.simd.f32x8.store_slice(acc, mut dots, i * stride + t)
+            }
+        }
+    }
+    for t in 0..frames { for c in 0..cols { out[t * cols + c] = packed[c * stride + t] } }
+    out
+}
+
+fn Network.linear(m: Network, name: str, x: [f32], frames: u64) -> Vec<f32> needs { std.tasks.Tasks } {
+    m.project("$name.weight", x, frames, m.values("$name.bias"))
+}

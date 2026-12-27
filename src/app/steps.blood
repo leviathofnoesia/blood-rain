@@ -1,0 +1,112 @@
+namespace blood_rain.app
+
+fn ScriptState.begin(enabled: bool, room: blood_rain.win.Room) -> ScriptState needs { blood_rain.win.Win32, blood_rain.win.Gdi } {
+    let window = if enabled { room.window() } else { 0 }
+    let last_input = if enabled { input_time() } else { 0 }
+    ScriptState { room, enabled, window, deadline: blood_rain.win.Win32.ticks() + 30000, last_input }
+}
+
+priv fn field(a: std.json.Value, key: str) -> str {
+    if a.get_view(key) is .Some(v) { v.as_str() ?? "" } else { "" }
+}
+
+priv fn target_ok(a: std.json.Value, key: str) -> bool {
+    let .Some(t) = a.get_view(key) else { return false }
+    if t.as_str() is .Some(name) { return !name.is_empty() && name.len() <= 16384 }
+    if t.len() != 2 { return false }
+    for i in 0..2u64 {
+        let .Some(n) = t.at_view(i) else { return false }
+        let k = n.as_i64() ?? -1
+        if k < 0 || k > 2147483647 { return false }
+    }
+    true
+}
+
+priv fn attempts(a: std.json.Value) -> i64 {
+    if a.get_view("attempts") is .Some(v) { v.as_i64() ?? 0 } else { 6 }
+}
+
+priv fn valid_step(op: str, a: std.json.Value) -> bool {
+    if op == "wait" { let n = integer(a, "ms"); return n >= 0 && n <= 5000 }
+    if op == "waitFor" { return !field(a,"name").is_empty() && attempts(a) >= 1 && attempts(a) <= 20 }
+    if op == "scroll" {
+        let .Some(n) = a.get_view("notches") else { return false }
+        let k = n.as_i64() ?? 51
+        return k >= -50 && k <= 50
+    }
+    if op == "key" { return !field(a,"chord").is_empty() }
+    if op == "drag" { return target_ok(a,"from") && target_ok(a,"to") }
+    if !target_ok(a,"target") { return false }
+    if op == "click" {
+        let .Some(b) = a.get_view("button") else { return true }
+        let button = b.as_str() ?? ""
+        return button == "left" || button == "right" || button == "double"
+    }
+    if op == "type" {
+        let .Some(t) = a.get_view("text") else { return false }
+        let .Some(text) = t.as_str() else { return false }
+        if a.get_view("replace") is .Some(r) && r.as_bool().is_none() { return false }
+        return text.len() <= 16384
+    }
+    false
+}
+
+/// Validate the entire batch before input. Each step still checks live state.
+fn ScriptState.run_steps(mut s: ScriptState, args: std.json.Value) -> Result<str,str> needs { Paper, Senses } {
+    let .Some(items) = args.get_view("steps") else { return .Err("Missing steps.") }
+    if items.len() == 0 || items.len() > 32 { return .Err("Use 1 to 32 steps") }
+    let steps: Vec<(str, std.json.Value)> = []
+    for i in 0..items.len() {
+        let .Some(item) = items.at_view(i) else { return .Err("Expected an array of steps.") }
+        let a = item.to_owned()
+        let op = field(a, "action")
+        if !valid_step(op, a) { return .Err("Invalid step. No actions started.") }
+        steps.push((op.clone(), move a))
+    }
+    let out = "["
+    for (op, a) in steps {
+        match s.step(op, a) {
+            .Err(reason) => return .Err(reason.clone())
+            .Ok(v) => {
+                if out.len() > 1 { out.push(",") }
+                out.push(v)
+                if out.len() > 524287 { return .Err("Result exceeds 512 KiB.") }
+            }
+        }
+    }
+    out.push("]")
+    .Ok(move out)
+}
+
+fn ScriptState.wait_for(mut s: ScriptState, args: std.json.Value) -> Result<str,str> needs { Paper, Senses } {
+    let count = attempts(args)
+    let name = field(args,"name")
+    for i in 0..count.to_u64() {
+        if i > 0 { blood_rain.win.Win32.sleep(150) }
+        s.calls += 1
+        if s.calls > 512 || blood_rain.win.Win32.ticks() >= s.deadline { return .Err("Script budget exhausted.") }
+        if s.taken() { return .Err("Input changed. Handing control back.") }
+        s.frame = snapshot(s.window, s.room)
+        let .Some(f) = s.frame else { return .Err("No foreground picture.") }
+        if s.taken() || s.room.window() != s.window { return .Err("Desktop changed while waiting.") }
+        let hit = ""
+        for c in f.screen.controls {
+            if c.kind == blood_rain.BEHIND || c.name != name || c.name.len() > 1024 { continue }
+            if !hit.is_empty() { hit = ""; break }
+            hit = control_json(f.view, c)
+        }
+        if !hit.is_empty() { return .Ok(move hit) }
+    }
+    .Err("No unique match for $name")
+}
+
+fn direct_steps(args: std.json.Value, enabled: bool, room: blood_rain.win.Room) -> ScriptResult needs { Paper, Senses } {
+    let s = ScriptState.begin(enabled, room)
+    let r = ScriptResult { value: "null", logs: [], actions: 0, decisions: 0, error: "" }
+    match s.run_steps(args) {
+        .Ok(v) => r.value = v.clone()
+        .Err(reason) => r.error = reason.clone()
+    }
+    r.actions = s.actions
+    r
+}

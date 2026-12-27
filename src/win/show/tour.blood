@@ -3,12 +3,13 @@
 namespace blood_rain.win
 
 /// Each step: a title, what the person says, and what it is good for.
-priv const STEPS: [(str, str, str); 5] = [
-    ("It shows you", "Where do I change the font?", "Ask where something is or how something works. It draws around it on your screen, and you click."),
-    ("It does it for you", "Call this folder Holiday", "Say what you want. It clicks and types for you, in the window that you have in front of you."),
-    ("It waits for you", "Close this when the copy is done", "Tell it what to wait for, and do something else. It also repeats things until you stop it."),
-    ("It remembers for you", "Make a packing list and a timer", "Lists, timers and questions stay on your screen while you work, and you can click them."),
-    ("You stay in charge", "Send this to Anna", "It asks before it sends, buys or deletes. Move your mouse and it stops at once. Press Esc twice to end it all."),
+priv const STEPS: [(str, str, str); 6] = [
+    ("Find a control", "Where do I change the font?", "Ask where to find a control. Blood Rain highlights it so you can click it yourself."),
+    ("Click and type", "Call this folder Holiday", "Describe the change you want. Blood Rain clicks and types in the active window."),
+    ("Wait for a change", "Close this when the copy is done", "Ask Blood Rain to act when something changes. You can also ask it to repeat a task until you stop it."),
+    ("Keep a list or timer", "Make a packing list and a timer", "Lists, timers and questions stay on your screen while you work, and you can click them."),
+    ("Bloody Shield", "", "Press the shield to review live sharing. It starts off. Press the red shield to stop future uploads. Providers may keep earlier images."),
+    ("Stay in control", "Send this to Anna", "It asks before it sends, buys or deletes. Move your mouse and it stops at once. Press Esc twice to end it all."),
 ]
 const TOUR_STEPS: u64 = STEPS.len
 
@@ -28,35 +29,39 @@ fn draw_tour<Msg>(mut v: ui.View<Msg>, b: Beat, step: u64) {
     // Without motion the end of the play tells most.
     let t = if b.now == 0 { 5200 } else { b.age() % ROUND_MS }
     let (_, said, about) = STEPS[step]
-    let look = v.style(ui.Style { blocks_input: false, opacity: 1.0 - eased(t, ROUND_MS - 300, ROUND_MS) })
-    v.stack("stage", ui.Box { w: .Fixed { pt: STAGE_W }, h: .Fixed { pt: STAGE_H }, style: look }, |mut v| {
-        sheet(mut v, "said", 0.0, 0.0, STAGE_W, 34.0, 0x26161A, 17.0)
-        let d = Drawing { all: Vec.new() }
-        d.drop(19.0, 20.0, 5.0)
-        write(mut v, "words", typed(said, t), 36.0, 8.0, 15.0, CREAM, 1.0)
-        match step {
-            0 => play_show(mut v, mut d, t)
-            1 => play_do(mut v, mut d, t)
-            2 => play_wait(mut v, mut d, t)
-            3 => play_keep(mut v, mut d, t)
-            _ => play_ask(mut v, mut d, t)
-        }
-        v.row("ink", ui.Box { w: .Fixed { pt: STAGE_W }, h: .Fixed { pt: STAGE_H }, style: v.style(ui.Style { blocks_input: false }) }, |mut v| v.tris(d.all))
-    })
+    if step == 4 {
+        shield_art(mut v, b, 2, LiveOptions { mode: 0, duration: 0, all: false, audio: false, key: "" })
+    } else {
+        let look = v.style(ui.Style { blocks_input: false, opacity: 1.0 - eased(t, ROUND_MS - 300, ROUND_MS) })
+        v.stack("stage", ui.Box { w: .Fixed { pt: STAGE_W }, h: .Fixed { pt: STAGE_H }, style: look }, |mut v| {
+            sheet(mut v, "said", 0.0, 0.0, STAGE_W, 34.0, 0x26161A, 17.0)
+            let d = Drawing { all: Vec.new() }
+            d.drop(b.theme, 19.0, 20.0, 5.0)
+            write(mut v, "words", typed(said, t), 36.0, 8.0, 15.0, CREAM, 1.0)
+            match step {
+                0 => play_show(mut v, mut d, t)
+                1 => play_do(mut v, mut d, t)
+                2 => play_wait(mut v, mut d, t)
+                3 => play_keep(mut v, mut d, t)
+                _ => play_ask(mut v, mut d, t)
+            }
+            v.row("ink", ui.Box { w: .Fixed { pt: STAGE_W }, h: .Fixed { pt: STAGE_H }, style: v.style(ui.Style { blocks_input: false }) }, |mut v| v.tris(d.all))
+        })
+    }
     v.text_box("about", about, .Fill, .Fixed(60.0), v.style(words_style(15.0, false, false)))
     v.row("steps", ui.Box { h: .Fixed { pt: 8.0 }, gap: 8.0 }) { mut v =>
-        for i in 0..TOUR_STEPS { v.row("step$i", ui.Box { w: .Fixed { pt: if i == step { 24.0 } else { 8.0 } }, h: .Fixed { pt: 8.0 }, style: v.style(ui.Style { bg: paint(if i == step { BLOOD } else { RIM }), radius: 4.0 }) }, |mut _v| {}) }
+        for i in 0..TOUR_STEPS { v.row("step$i", ui.Box { w: .Fixed { pt: if i == step { 24.0 } else { 8.0 } }, h: .Fixed { pt: 8.0 }, style: v.style(ui.Style { bg: paint(if i == step { palette(b.theme).primary } else { RIM }), radius: 4.0 }) }, |mut _v| {}) }
     }
 }
 
 /// A flat thing with round corners, at a place on the stage.
-priv fn sheet<Msg>(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, colour: u32, round: f32) {
+fn sheet<Msg>(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, colour: u32, round: f32) {
     v.row(key, ui.Box { w: .Hug, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
         v.row("in", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: paint(colour), border: paint(RIM), border_w: 1.0, radius: round }) }, |mut _v| {})
     }
 }
 
-priv fn write<Msg>(mut v: ui.View<Msg>, key: str, text: str, x: f32, y: f32, size: f32, colour: u32, alpha: f32) {
+fn write<Msg>(mut v: ui.View<Msg>, key: str, text: str, x: f32, y: f32, size: f32, colour: u32, alpha: f32) {
     v.row(key, ui.Box { w: .Hug, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v => v.text("in", text, v.style(ui.Style { color: paint(colour), opacity: alpha, font: ui.Font.sized(size, ui.FACE_MEDIUM) })) }
 }
 
@@ -175,11 +180,11 @@ priv fn play_ask<Msg>(mut v: ui.View<Msg>, mut d: Drawing, t: u64) {
         let down: f32 = if t > 3900 && t < 4200 { 1.5 } else { 0.0 }
         sheet(mut v, "card", 122.0, 128.0, 262.0, 42.0, 0x0B0708, 12.0)
         sheet(mut v, "tab", 134.0, 137.0 + down, 40.0, 24.0, BLOOD, 6.0)
-        write(mut v, "tabname", "Tab", 143.0, 140.0 + down, 13.0, 0xFFFFFF, ask)
+        write(mut v, "tabname", "Yes", 143.0, 140.0 + down, 13.0, 0xFFFFFF, ask)
         write(mut v, "yes", "Send it", 184.0, 139.0, 14.0, CREAM, ask)
         sheet(mut v, "esc", 260.0, 137.0, 40.0, 24.0, 0x26161A, 6.0)
-        write(mut v, "escname", "Esc", 269.0, 140.0, 13.0, CREAM, ask)
-        write(mut v, "no", "No", 310.0, 139.0, 14.0, CREAM, ask)
+        write(mut v, "escname", "No", 269.0, 140.0, 13.0, CREAM, ask)
+        write(mut v, "no", "Cancel", 310.0, 139.0, 14.0, CREAM, ask)
     }
     if t < 4600 { d.pointer(t, (300.0, 90.0), (84.0, 162.0), 1400, 2500) }
 }

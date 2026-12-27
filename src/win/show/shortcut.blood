@@ -1,0 +1,86 @@
+namespace blood_rain.win
+
+pub struct Shortcut { label: str, mods: u32, code: u32 }
+
+/// A global shortcut needs one main key. Never take an ordinary typing key on its own.
+fn shortcut(text: str) -> Option<Shortcut> { binding(text, true) }
+
+fn binding(text: str, global: bool) -> Option<Shortcut> {
+    let label = text.replace(" ", "")
+    let .Some(codes) = blood_rain.key_codes(label) else { return .None }
+    let mods: u32 = 0x4000
+    let key: u32 = 0
+    for code in codes {
+        if key != 0 { return .None }
+        let bit: u32 = match code { 17 => 2, 18 => 1, 16 => 4, 91 => 8, _ => 0 }
+        if bit == 0 { key = code; continue }
+        if (mods & bit) != 0 { return .None }
+        mods = mods | bit
+    }
+    if key == 0 || ((mods & 11) == 0 && (key < 112 || key > 135) && (global || (key >= 48 && key <= 90) || key == 32)) { return .None }
+    .Some(Shortcut { label, mods, code: key })
+}
+
+fn Shortcut.available(k: Shortcut) -> bool needs { Ui } {
+    if Ui.hotkey(0, 9, k.mods, k.code) == 0 { return false }
+    let _ = Ui.drop_hotkey(0, 9)
+    true
+}
+
+pub fn free_keys(wanted: str) -> Option<Shortcut> needs { Ui } {
+    if shortcut(wanted) is .Some(k) { if k.available() { return .Some(k) } }
+    for (label, mods, code) in KEYS {
+        let k = Shortcut { label: label.clone(), mods, code }
+        if k.available() { return .Some(k) }
+    }
+    .None
+}
+
+pub const COMMANDS: [str; 8] = ["Start", "Talk or mute", "Send", "Close input", "Quit Blood Rain", "Confirm", "Decline", "Stop session"]
+pub const DEFAULTS: [str; 8] = ["Ctrl+Shift+Space", "Ctrl+T", "Enter", "Esc", "Ctrl+Q", "Tab", "Esc", "Esc twice"]
+pub const FIELDS: [str; 8] = ["HOTKEY", "TALK_KEYS", "SEND_KEYS", "CLOSE_KEYS", "QUIT_KEYS", "YES_KEYS", "NO_KEYS", "STOP_KEYS"]
+
+pub fn command_key(i: u64, label: str) -> Option<Shortcut> {
+    if i == 7 && label == DEFAULTS[7] { return .Some(Shortcut { label: DEFAULTS[7], mods: 0, code: 0 }) }
+    let .Some(k) = binding(label, i == 0 || i == 7 || i == 4) else { return .None }
+    if i == 5 && k.code == 27 { return .None }
+    .Some(move k)
+}
+
+fn modifiers(queued: bool) -> u32 needs { Win32 } {
+    let mods: u32 = 0x4000
+    for (key, mask) in [(17i32, 2u32), (18, 1), (16, 4), (91, 8), (92, 8)] {
+        if (if queued { Win32.queued_state(key) } else { Win32.key_state(key) }) < 0 { mods = mods | mask }
+    }
+    mods
+}
+
+fn Shortcut.held(k: Shortcut) -> bool needs { Win32 } {
+    Win32.key_state(k.code.to_i32()) < 0 || (modifiers(false) & k.mods & 15) != 0
+}
+
+fn recorded() -> str needs { Win32, Ui } {
+    let h = Ui.active()
+    let m = Msg { hwnd: 0, message: 0, pad: 0, wparam: 0, lparam: 0, time: 0, x: 0, y: 0, pad2: 0 }
+    let _ = Win32.wait(0, 0, 0, 80, 0x407)
+    let code: i32 = 0
+    for msg in [0x100u32, 0x104] {
+        if Win32.peek(mut m, 0, msg, msg, 1) != 0 { code = m.wparam.to_i32(); break }
+    }
+    if code == 0 && (h == 0 || Win32.foreground() != h) { return "" }
+    let mods = modifiers(code != 0)
+    let prefix = ""
+    for (mask, name) in [(2u32, "Ctrl+"), (1, "Alt+"), (4, "Shift+"), (8, "Win+")] {
+        if (mods & mask) != 0 { prefix.push(name) }
+    }
+    let letters = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    for i in 0..36u64 {
+        let key = i.to_i32() + if i < 10 { 48 } else { 55 }
+        if code == key || (code == 0 && Win32.key_state(key) < 0) { return "$prefix${letters[i..i+1]}" }
+    }
+    for i in 1..25i32 { if code == 111+i || (code == 0 && Win32.key_state(111+i) < 0) { return "${prefix}F$i" } }
+    for (key, name) in [(8i32,"Backspace"), (9,"Tab"), (13,"Enter"), (27,"Esc"), (32,"Space"), (33,"PageUp"), (34,"PageDown"), (35,"End"), (36,"Home"), (37,"Left"), (38,"Up"), (39,"Right"), (40,"Down"), (45,"Insert"), (46,"Delete")] {
+        if code == key || (code == 0 && Win32.key_state(key) < 0) { return "$prefix$name" }
+    }
+    ""
+}

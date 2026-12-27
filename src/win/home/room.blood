@@ -1,0 +1,95 @@
+/// An agent owns one private Win32 desktop and one process tree. No SwitchDesktop or SendInput.
+namespace blood_rain.win
+
+@derive(Copy)
+pub struct Room { slot: u64 = 0, desktop: u64 = 0, original: u64 = 0, job: u64 = 0, process: u64 = 0, pid: u32 = 0, pause: u64 = 0, notes: bool = false }
+
+fn station(slot: u64) -> Vec<u16> { std.sys.utf8_to_utf16_nul("BloodRainRoom$slot") }
+fn gate(slot: u64) -> Vec<u16> { std.sys.utf8_to_utf16_nul("Local\\BloodRainPause$slot") }
+
+pub fn Room.close(r: Room) needs { Win32 } {
+    if r.slot == 0 { return }
+    for h in [r.job, r.process] { if h != 0 { let _ = Win32.close(h) } }
+    if r.original != 0 { let _ = Win32.join_desk(r.original) }
+    if r.desktop != 0 { let _ = Win32.close_desk(r.desktop) }
+    if r.pause != 0 { let _ = Win32.close(r.pause) }
+}
+
+pub fn open_room(slot: u64, path: str) -> Option<Room> needs { Win32, Gdi, Programs, Safe, std.sys.Process } {
+    if slot < 1 || slot > 4 { return .None }
+    let pause = Win32.event(0, 1, 0, gate(slot))
+    if pause == 0 { return .None }
+    if Win32.error_code() == 183 { let _ = Win32.close(pause); return .None }
+    let r = Room { slot, pause, notes:path.is_empty(), original: Win32.thread_desk(Win32.thread_id()) }
+    let name = station(slot)
+    let existing = Win32.open_desk(name, 0, 0, 1)
+    if existing != 0 { let _ = Win32.close_desk(existing); r.close(); return .None }
+    r.desktop = Win32.desktop(name, 0, 0, 0, 0x1FF, 0)
+    if r.desktop == 0 || Win32.join_desk(r.desktop) == 0 { r.close(); return .None }
+    let file = if path.is_empty() { our_path() } else { path.clone() }
+    let arg = if path.is_empty() { "--room-notes $slot" } else { "" }
+    let line = std.sys.utf8_to_utf16_nul("\"$file\" $arg")
+    let looks: [u64; 13] = [0; 13]
+    looks[0] = 104
+    let ptr = Safe.room(0, name.len()*2)
+    if ptr == 0 { r.close(); return .None }
+    defer { let _ = Safe.free(ptr) }
+    Win32.copy_name(ptr, name, name.len()*2)
+    looks[2] = ptr
+    let out: [u64; 3] = [0; 3]
+    r.job = Programs.job(0, 0)
+    let limit: [u64; 18] = [0; 18]
+    limit[2] = 0x2000
+    if r.job == 0 || Programs.limit(r.job, 9, limit, 144) == 0 ||
+        Programs.start(std.sys.utf8_to_utf16_nul(file), mut line, 0, 0, 0, 4, 0, 0, looks, mut out) == 0 { r.close(); return .None }
+    r.process = out[0]
+    r.pid = out[2].to_u32()
+    let ok = Programs.join(r.job, r.process) != 0 && Win32.resume_thread(out[1]) != 0xFFFFFFFF
+    let _ = Win32.close(out[1])
+    if !ok { let _ = Win32.abort_start(r.process, 1); r.close(); return .None }
+    for _ in 0..200u64 {
+        if r.window() != 0 { return .Some(r) }
+        if Programs.wait(r.process, 25) == 0 { break }
+    }
+    r.close()
+    .None
+}
+
+pub fn Room.ready(r: Room) -> bool needs { Programs } {
+    r.slot == 0 || (Programs.wait(r.pause, 0) == 258 && Programs.wait(r.process, 0) == 258)
+}
+
+fn room_pid(h: u64) -> u32 needs { Win32 } {
+    let id: u32 = 0
+    let _ = Win32.process_of(h, mut id)
+    id
+}
+
+pub fn Room.window(r: Room) -> u64 needs { Win32, Gdi } {
+    if r.slot == 0 { return Win32.foreground() }
+    if Win32.thread_desk(Win32.thread_id()) != r.desktop { return 0 }
+    let h = Gdi.top(0)
+    for _ in 0..256u64 {
+        if h == 0 { break }
+        if Gdi.visible(h) != 0 && !is_empty(room_rect(h)) && (r.pid == 0 || room_pid(h) == r.pid) { return h }
+        h = Gdi.next(h, 2)
+    }
+    0
+}
+
+/// A disposable editor when the owner does not supply an executable.
+pub fn room_notes(_slot: str) -> u8 needs { Win32, Ui, Paint, Gdi } {
+    let _ = Win32.dpi_context(-4)
+    let h = Ui.create(0, std.sys.utf8_to_utf16_nul("EDIT"), std.sys.utf8_to_utf16_nul(""), 0x90001044, 12, 12, 900, 460, 0, 0, 0, 0)
+    if h == 0 { return 1 }
+    let face = Paint.box_font(-34,0,0,0,500,0,0,0,1,0,0,5,0,std.sys.utf8_to_utf16_nul("Segoe UI"))
+    defer { let _ = Gdi.delete(face) }
+    let _ = Ui.set(h, 0x30, face, 1)
+    let _ = Ui.set(h, 0xD3, 3, 0x00200020)
+    let msg = Msg { hwnd: 0, message: 0, pad: 0, wparam: 0, lparam: 0, time: 0, x: 0, y: 0, pad2: 0 }
+    while Win32.valid(h) != 0 && Win32.next_message(mut msg, 0, 0, 0) > 0 {
+        let _ = Win32.translate(msg)
+        let _ = Win32.dispatch(msg)
+    }
+    0
+}

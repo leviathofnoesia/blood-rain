@@ -1,0 +1,103 @@
+namespace blood_rain.win
+
+fn room_rect(h: u64) -> Rect needs { Win32 } {
+    let r = Rect { left:0, top:0, right:0, bottom:0 }
+    let _ = Win32.rect_of(h, mut r)
+    r
+}
+
+fn room_image(h: u64) -> Option<blood_rain.Picture> needs { Win32, Gdi, Paint, Frames } {
+    let r = room_rect(h)
+    let (w,hg) = (r.right-r.left, r.bottom-r.top)
+    if w < 1 || hg < 1 || w > 4096 || hg > 4096 { return .None }
+    let s = Slab.new(w,hg)
+    defer s.drop()
+    let value = 0u64
+    if s.bits == 0 || Win32.bounded(h,0,0,0,2,150,mut value) == 0 || Win32.print_view(h,s.dc,2) == 0 { return .None }
+    let p = blood_rain.Picture.blank(w.to_u64(),hg.to_u64(),0)
+    Frames.copy_out(mut p.pixels,s.bits,p.w*p.h*4)
+    .Some(move p)
+}
+
+fn room_class(h: u64) -> str needs { Win32 } {
+    let units: Vec<u16> = Vec.filled(80,0)
+    let n = Win32.class(h,mut units,80)
+    std.text.lower(std.sys.utf16_to_utf8(units.slice(0,n.to_u64())) ?? "")
+}
+
+fn button_label(h: u64) -> str needs { Win32 } {
+    let n = 0u64
+    let text: Vec<u16> = Vec.filled(256,0)
+    if Win32.bounded(h,14,0,0,2,100,mut n) == 0 || n >= 255 { return "" }
+    if Win32.label_of(h,13,256,mut text,2,100,mut n) == 0 || n >= 255 { return "" }
+    std.sys.utf16_to_utf8(text.slice(0,n)) ?? ""
+}
+
+fn room_controls(h: u64, pid: u32, base: Rect, mut controls: Vec<blood_rain.Control>, depth: u64, mut visits: u64) needs { Win32, Gdi } {
+    if depth > 10 || visits >= 512 || room_pid(h) != pid || Gdi.visible(h) == 0 { return }
+    visits += 1
+    let cls = room_class(h)
+    let r = room_rect(h)
+    if (cls == "edit" && (Win32.look_of(h,-16) & 32) == 0) || cls == "button" {
+        let index = controls.len()+1
+        let name = if cls == "edit" { "Edit $index" } else { button_label(h) }
+        if !name.is_empty() { controls.push(blood_rain.Control { id:h, name, kind:cls, x:r.left-base.left, y:r.top-base.top, w:r.right-r.left, h:r.bottom-r.top }) }
+    }
+    let child = Gdi.next(h,5)
+    for _ in 0..512u64 {
+        if child == 0 || visits >= 512 { break }
+        room_controls(child,pid,base,mut controls,depth+1,mut visits)
+        child = Gdi.next(child,2)
+    }
+}
+
+pub fn Room.observe(r: Room, h: u64) -> Option<Sight> needs { Win32, Gdi, Paint, Frames, Programs } {
+    if h == 0 || !r.ready() || r.window() != h { return .None }
+    let picture = room_image(h)?
+    let controls: Vec<blood_rain.Control> = []
+    let visits = 0u64
+    room_controls(h,r.pid,room_rect(h),mut controls,0,mut visits)
+    if !r.ready() || r.window() != h { return .None }
+    let screen = blood_rain.Screen { window:h, moves:0, focus:0, print:0, grid:blood_rain.Grid.none(), controls:move controls }
+    let view = view_of(picture,LONG_EDGE)
+    .Some(Sight { at:Win32.ticks(), screen:move screen, picture:move picture, view })
+}
+
+fn Room.deliver(r: Room, window: u64, h: u64, msg: u32, w: u64, l: u64) -> bool needs { Win32, Gdi, Programs } {
+    let v = 0u64
+    r.ready() && r.window() == window && room_pid(h) == r.pid && Win32.ancestor(h,2) == window &&
+        Win32.bounded(h,msg,w,l,2,300,mut v) != 0
+}
+
+pub fn Room.act(r: Room, f: Sight, line: blood_rain.Line) -> Result<str,str> needs { Win32, Gdi, Programs } {
+    let window = f.screen.window
+    let hit = 0u64
+    for c in f.screen.controls {
+        let matches = match line.at {
+            .Named { name } => name == c.name
+            .Point { x,y } => x >= c.x && y >= c.y && x < c.x+c.w && y < c.y+c.h
+        }
+        if !matches { continue }
+        if hit != 0 { return .Err("Ambiguous room target.") }
+        hit = c.id
+    }
+    if hit == 0 { return .Err("Use a named Edit or Button control in this room.") }
+    let cls = room_class(hit)
+    if line.op is .Click && cls == "button" {
+        let label = button_label(hit)
+        if label.is_empty() || blood_rain.risk_of(line.op,label,"") != .None { return .Err("Confirmation required.") }
+        if r.deliver(window,hit,0xF5,0,0) { return .Ok("true") }
+    }
+    if line.op is .Type { text, replace } && cls == "edit" && (Win32.look_of(hit,-16) & 0x820) == 0 {
+        if !r.notes && blood_rain.risk_of(line.op,"","") != .None { return .Err("Confirmation required for an unnamed field.") }
+        if text.len() > 4096 { return .Err("Use up to 4096 bytes.") }
+        let units = std.sys.utf8_to_utf16_nul(text)
+        for i in 0..units.len()-1 { if units[i] < 32 && !(r.notes && units[i] == 10) { return .Err("Use a single line.") } }
+        if replace && !r.deliver(window,hit,0xB1,0,0xFFFFFFFF) { return .Err("Selection interrupted.") }
+        for i in 0..units.len()-1 {
+            if !r.deliver(window,hit,0x102,if units[i] == 10 { 13 } else { units[i].to_u64() },1) { return .Err("Typing interrupted. Inspect the room.") }
+        }
+        return .Ok("true")
+    }
+    .Err("Unsupported room action or paused agent. No physical input sent.")
+}

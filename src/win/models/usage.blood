@@ -1,0 +1,103 @@
+/// Numeric receipts only. Never store a prompt, frame, or a provider response in the meter.
+namespace blood_rain.win
+
+pub struct Receipt { input: u64, output: u64, cached: u64, reported: bool, limited: bool, observer: bool }
+
+fn blank_receipt() -> Receipt { Receipt { input: 0, output: 0, cached: 0, reported: false, limited: false, observer: false } }
+
+priv fn amount(v: std.json.Value, key: str) -> u64 {
+    let n = number_of(v, key)
+    if n > 0 && n < 1000000000 { n.to_u64() } else { 0 }
+}
+
+fn Receipt.read(mut r: Receipt, v: std.json.Value) {
+    if v.get_view("response") is .Some(body) { r.read(body); return }
+    let .Some(u) = v.get_view("usage") else { return }
+    let input = std.num.max(amount(u, "input_tokens"), amount(u, "prompt_tokens"))
+    let output = std.num.max(amount(u, "output_tokens"), amount(u, "completion_tokens"))
+    let cache = amount(u, "cache_read_input_tokens")
+    let total = input + cache + amount(u, "cache_creation_input_tokens")
+    if total == 0 && output == 0 { return }
+    r.input = total
+    r.output = output
+    r.cached = cache
+    for name in ["input_tokens_details", "prompt_tokens_details"] {
+        if u.get_view(name) is .Some(details) { r.cached = std.num.min(total, amount(details, "cached_tokens")) }
+    }
+    r.reported = true
+}
+
+fn Receipt.record(mut r: Receipt, notices: std.sync.Channel<Notice>, job: Job, pictures: bool, reply: Reply, status: u32) {
+    if status == 429 { r.limited = true }
+    if !r.reported && status == 200 {
+        r.input = (job.story.len() + blood_rain.RULES.len() + blood_rain.tools(true).len() + 3) / 4
+        if pictures { r.input += (job.view.photo_w * job.view.photo_h + 1023) / 1024 }
+        for a in reply.args { r.output += (a.len() + 3) / 4 }
+        for name in reply.names { r.output += (name.len() + 3) / 4 }
+    }
+    let _ = notices.send(.Spent { bill: r.clone() })
+}
+
+pub struct Meter {
+    visible: bool, target: u64, calls: u64, exact: u64, frames: u64, total: Receipt
+    plan: bool, model: str, rates: str
+}
+
+pub fn Meter.new() -> Meter {
+    Meter { visible: false, target: 100000, calls: 0, exact: 0, frames: 0, total: blank_receipt(), plan: false, model: "", rates: "" }
+}
+
+pub fn Meter.add(mut m: Meter, bill: Receipt) {
+    m.calls += 1
+    if bill.observer { m.frames += 1 }
+    if bill.reported { m.exact += 1 }
+    m.total.input += bill.input
+    m.total.output += bill.output
+    m.total.cached += bill.cached
+    m.total.limited = m.total.limited || bill.limited
+}
+
+pub fn Meter.reset(mut m: Meter) {
+    m.calls = 0
+    m.exact = 0
+    m.frames = 0
+    m.total = blank_receipt()
+}
+
+fn Meter.percent(m: Meter) -> u64 { (m.total.input + m.total.output) * 100 / m.target }
+
+fn Meter.tokens(m: Meter) -> str {
+    let mark = if m.calls == m.exact { "" } else { "~" }
+    "$mark${m.total.input} in   ${m.total.output} out   ${m.total.cached} cached"
+}
+
+fn rates(text: str) -> Option<Vec<f64>> {
+    let values: Vec<f64> = Vec.new()
+    for part in text.split(",") {
+        let v = std.json.Value.parse(std.text.trim(part)) catch { std.json.Bad { .. } => return .None }
+        let n = v.as_f64()?
+        if n < 0.0 || n > 100000.0 { return .None }
+        values.push(n)
+    }
+    if values.len() == 3 { .Some(move values) } else { .None }
+}
+
+fn Meter.cost(m: Meter) -> str {
+    if m.plan { return "ChatGPT plan   ·   Quota unknown" }
+    let .Some(prices) = rates(m.rates) else { return "Cost unknown   ·   Set rates in Settings" }
+    let t = m.total
+    let usd = ((t.input - t.cached).to_f64() * prices[0] + t.output.to_f64() * prices[1] + t.cached.to_f64() * prices[2]) / 1000000.0
+    let mills = (usd * 1000.0 + 0.5).to_u64()
+    let tail = mills % 1000
+    let zero = if tail < 10 { "00" } else if tail < 100 { "0" } else { "" }
+    if mills == 0 && usd > 0.0 { "Est. under USD 0.001" } else { "Est. USD ${mills / 1000}.$zero$tail" }
+}
+
+fn Meter.progress(m: Meter) -> str {
+    let alert = if m.total.limited { "Rate limit seen" } else if m.percent() >= 100 { "Budget reached" } else { "Budget" }
+    "$alert   ${m.percent()}% of ${m.target} tokens"
+}
+
+fn Meter.next_target(m: Meter) -> u64 {
+    if m.target == 10000 { 50000 } else if m.target == 50000 { 100000 } else if m.target == 100000 { 500000 } else { 10000 }
+}

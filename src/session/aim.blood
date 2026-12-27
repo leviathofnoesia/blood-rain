@@ -64,3 +64,33 @@ fn Session.may_use(c: Session, window: u64, control: u64) -> bool {
     for a in c.areas { if a.0 == window && a.1 == control { return true } }
     false
 }
+
+/// Two full passes of up to eight steps. Keep tile versions, never screenshots.
+const CLICK_HISTORY: u64 = 16
+struct ClickView { place: Place, at: Spot, grid: Grid, request: u64 }
+
+priv fn ClickView.matches(a: ClickView, place: Place, at: Spot, grid: Grid) -> bool {
+    if a.place != place || a.at != at || !a.grid.same_around(grid, at.x, at.y) { return false }
+    // A changed counter or a selection elsewhere may be the intended result.
+    for i in 0..grid.marks.len() { if grid.marks[i] != a.grid.marks[i] { return false } }
+    true
+}
+
+/// Stop before starting the same cycle a third time across plans.
+fn Session.repeated_click(c: Session, place: Place) -> bool {
+    let n = c.clicks.len()
+    if n < 2 || !(c.thought.queue[0].op is .Click) || c.thought.approved { return false }
+    let .Some(s) = c.screen else { return false }
+    let .Some((from, _)) = c.ends() else { return false }
+    for period in 1..(n / 2 + 1) {
+        let start = n - period
+        if c.clicks[start].request == c.request || !c.clicks[start].matches(place, from.spot, s.grid) { continue }
+        let repeats = true
+        for i in start..n {
+            let step = c.clicks[i]
+            if !c.clicks[i - period].matches(step.place, step.at, step.grid) { repeats = false; break }
+        }
+        if repeats { return true }
+    }
+    false
+}

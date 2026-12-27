@@ -1,0 +1,67 @@
+name: Parallel Windows desktops
+on:
+  push:
+    branches: [test/parallel-rooms]
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        guest: [1, 2]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      BLOOD: 0.0.23
+      BLOOD_SHA256: 5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - name: Install Blood
+        run: |
+          Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD/tools/install/install.ps1" -OutFile "$env:RUNNER_TEMP/install.ps1"
+          & "$env:RUNNER_TEMP/install.ps1" -Version $env:BLOOD -ExpectedSha256 $env:BLOOD_SHA256 -NoPathUpdate
+          "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
+      - run: blood pkg fetch
+      - run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          blood build blood_rain.app.main -o build/blood-rain.exe
+      - name: Check isolated Windows workers and desktop handoff
+        env:
+          GUEST: ${{ matrix.guest }}
+        shell: python
+        run: |
+          import concurrent.futures, json, os, subprocess
+          def exercise(slot):
+              mode = ['--mcp-room', str(slot)] if slot else ['--mcp-desktop']
+              with subprocess.Popen(['build/blood-rain.exe', *mode], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as p:
+                  def rpc(i, method, **params):
+                      msg = dict(jsonrpc='2.0', method=method, params=params)
+                      if i:
+                          msg['id'] = i
+                      p.stdin.write((json.dumps(msg)+'\n').encode())
+                      p.stdin.flush()
+                      if i:
+                          return json.loads(p.stdout.readline())['result']
+                  def tool(i, name, **args):
+                      return rpc(i, 'tools/call', name='desktop_'+name, arguments=args)
+                  rpc(1, 'initialize', protocolVersion='2025-11-25', capabilities={}, clientInfo=dict(name='CI',version='1'))
+                  rpc(None, 'notifications/initialized')
+                  status = json.loads(tool(2,'targets')['content'][0]['text'])
+                  assert status['slot'] == slot and status['ready']
+                  if slot:
+                      before = tool(3,'look')['content'][1]['data']
+                      text = 'Windows guest '+os.environ['GUEST']+' / room '+str(slot)
+                      result = tool(4,'run',steps=[dict(action='type',target='Edit 1',text=text,replace=True)])
+                      assert json.loads(result['content'][0]['text'])['actions'] == 1
+                      assert before != tool(5,'look')['content'][1]['data']
+                      assert tool(6,'run',steps=[dict(action='key',chord='left')])['isError']
+                  tool(7,'handoff')
+                  assert tool(8,'look')['isError']
+                  p.stdin.close()
+                  assert p.wait(timeout=15) == 0
+                  print('Guest', os.environ['GUEST'], 'slot', slot, 'passed')
+          with concurrent.futures.ThreadPoolExecutor(4) as workers:
+              list(workers.map(exercise,[1,2,3,4]))
+          exercise(0)

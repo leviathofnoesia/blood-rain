@@ -2,27 +2,29 @@
 namespace blood_rain.win
 
 /// `at` is where it is drawn now. It glides to `to`, but no action ever waits for it.
-pub struct Arrow { window: u64, shown: bool, from: Point, to: Point, at: Point, since: u64, until: u64 }
+pub struct Arrow { theme: u64, calm: bool, typing: bool, window: u64, shown: bool, from: Point, to: Point, at: Point, since: u64, until: u64 }
 
-priv const GLIDE_MS: u64 = 140
+priv const GLIDE_MS: u64 = 75
 priv const LINGER_MS: u64 = 4000
 
 fn Arrow.new(window: u64) -> Arrow {
     let none = Point { x: 0, y: 0 }
-    Arrow { window, shown: false, from: none, to: none, at: none, since: 0, until: 0 }
+    Arrow { theme: 0, calm: false, typing: false, window, shown: false, from: none, to: none, at: none, since: 0, until: 0 }
 }
 
-/// Sends the pointer to a place. The first time it comes from the person's pointer.
-pub fn Arrow.go(mut a: Arrow, to: blood_rain.Spot) needs { Win32, Gdi, Paint, Ui } {
+/// The model owns its position. No animation reads or drives the physical mouse.
+pub fn Arrow.go(mut a: Arrow, to: blood_rain.Spot, mut letters: blood_rain.letters.Letters, badge: str) needs { std.sys.Fs, Win32, Gdi, Paint, Ui } {
     if !a.shown {
-        let start = Point { x: 0, y: 0 }
-        let _ = Win32.cursor(mut start)
-        a.at = start
-        a.shape()
+        a.at = Point { x: to.x, y: to.y }
+        a.shape(mut letters, badge)
         a.shown = true
     }
     a.from = a.at
     a.to = Point { x: to.x, y: to.y }
+    if a.calm || a.typing {
+        a.at = a.to
+        let _ = Ui.place(a.window, -1, a.at.x - 4, a.at.y - 4, 0, 0, 0x51)
+    }
     a.since = Win32.ticks()
     a.until = a.since + LINGER_MS
 }
@@ -46,42 +48,72 @@ pub fn Arrow.glide(mut a: Arrow) -> bool needs { Win32, Ui } {
     true
 }
 
-/// The black arrow with a white edge. Its tip is 4 pixels from the corner.
-priv fn Arrow.shape(a: Arrow) needs { Gdi, Paint, Ui } {
+/// The themed arrow with a white edge. Its tip is 4 pixels from the corner.
+priv fn Arrow.shape(a: Arrow, mut letters: blood_rain.letters.Letters, badge: str) needs { std.sys.Fs, Gdi, Paint, Ui } {
     let dpi = std.num.max(Ui.dpi(a.window), 96).to_i32()
-    let c = Canvas.new(34 * dpi / 96, 38 * dpi / 96)
+    let c = Canvas.new(52 * dpi / 96, 48 * dpi / 96)
+    let tint = 0xFF000000 | palette(a.theme).primary
+    if a.typing {
+        let bar = Rect { left: 4, top: 4, right: 4 + 3 * dpi / 96, bottom: 4 + 24 * dpi / 96 }
+        c.fill(Rect { left: 1, top: 1, right: bar.right + 3, bottom: bar.bottom + 3 }, 3, WHITE)
+        c.fill(bar, 1, tint)
+    } else {
     let points: Vec<Point> = Vec.new()
     let (xs, ys): ([i32; 7], [i32; 7]) = ([0, 0, 6, 10, 14, 10, 18], [0, 22, 17, 26, 24, 15, 15])
     for i in 0..7u64 { points.push(Point { x: 4 + xs[i] * dpi / 96, y: 4 + ys[i] * dpi / 96 }) }
-    c.shape(points, 0xFFFFFFFF, 3.0 * dpi.to_f32() / 96.0, 0xFF000000)
+    c.shape(points, 0xFFFFFFFF, 3.0 * dpi.to_f32() / 96.0, tint)
+    }
+    if !badge.is_empty() {
+        let x = 22 * dpi / 96
+        let y = 16 * dpi / 96
+        let size = 22 * dpi / 96
+        let r = Rect { left: x, top: y, right: x + size, bottom: y + size }
+        c.fill(r, size / 2, tint)
+        c.outline(r, size / 2, WHITE, 1.0)
+        let f = font(12 * dpi / 96, true)
+        let (w, h) = letters.measure(badge, f, size)
+        letters.write(mut c.sheet, badge, f, x + (size - w) / 2, y + (size - h) / 2, size, WHITE)
+    }
     c.show(a.window, a.at.x - 4, a.at.y - 4)
     let _ = Ui.place(a.window, -1, 0, 0, 0, 0, 0x53)
 }
 
 /// "Tab  Send it" next to the place where it would happen.
-fn Overlay.show_pill(mut o: Overlay, what: str, at: blood_rain.Spot) needs { std.sys.Fs, Win32, Gdi, Paint, Ui } {
+fn Overlay.show_pill(mut o: Overlay, what: str, at: blood_rain.Spot, yes: str, no: str) needs { std.sys.Fs, Win32, Gdi, Paint, Ui } {
     let dpi = std.num.max(Ui.dpi(o.pill), 96).to_i32()
     let (pad, gap, room) = (12 * dpi / 96, 8 * dpi / 96, 7 * dpi / 96)
     let (strong, small) = (font(14 * dpi / 96, true), font(12 * dpi / 96, false))
     let (ww, wh) = o.letters.measure(what, strong, 420 * dpi / 96)
-    let (tw, th) = o.letters.measure("Tab", small, 200)
-    let (ew, _) = o.letters.measure("Esc  No", small, 200)
+    let (tw, th) = o.letters.measure(yes, small, 280 * dpi / 96)
+    let (ew, _) = o.letters.measure("$no  No", small, 280 * dpi / 96)
     let h = std.num.max(wh, th + room) + room * 2
     let w = pad + tw + gap * 2 + gap + ww + gap * 2 + ew + pad
     let c = Canvas.new(w, h)
     c.fill(Rect { left: 0, top: 0, right: w, bottom: h }, 12 * dpi / 96, DARK)
     c.outline(Rect { left: 1, top: 1, right: w - 1, bottom: h - 1 }, 12 * dpi / 96, LINE, 1.0)
     let key = Rect { left: pad, top: (h - th - room) / 2, right: pad + tw + gap, bottom: (h + th + room) / 2 }
-    c.fill(key, 6 * dpi / 96, RED)
-    o.letters.write(mut c.sheet, "Tab", small, key.left + gap / 2, key.top + room / 2, tw, WHITE)
+    c.fill(key, 6 * dpi / 96, 0xFF000000 | palette(o.theme).primary)
+    o.letters.write(mut c.sheet, yes, small, key.left + gap / 2, key.top + room / 2, tw, WHITE)
     let x = key.right + gap
     o.letters.write(mut c.sheet, what, strong, x, (h - wh) / 2, ww, WHITE)
     x += ww + gap * 2
-    o.letters.write(mut c.sheet, "Esc  No", small, x, (h - th) / 2, ew, SOFT)
+    o.letters.write(mut c.sheet, "$no  No", small, x, (h - th) / 2, ew, SOFT)
     let work = work_at(Rect { left: at.x, top: at.y, right: at.x + 1, bottom: at.y + 1 })
     let left = std.num.max(work.left + 8, std.num.min(at.x + 26 * dpi / 96, work.right - w - 8))
     // Beside the pointer, or above it at the bottom of the screen, but never on the thing itself.
     let top = if at.y + 30 * dpi / 96 + h < work.bottom { at.y + 30 * dpi / 96 } else { at.y - 24 * dpi / 96 - h }
     c.show(o.pill, left, top)
     let _ = Ui.place(o.pill, -1, 0, 0, 0, 0, 0x53)
+}
+
+/// Highlight the field bounds without displaying the text being entered.
+pub fn Overlay.highlight_input(mut o: Overlay, field: blood_rain.Control) needs { Win32, Ui, Gdi, Paint } {
+    if field.w > 4096 || field.h > 1600 || o.field_hint == 0 { return }
+    let c = Canvas.new(field.w + 12, field.h + 12)
+    let r = Rect { left: 3, top: 3, right: field.w + 9, bottom: field.h + 9 }
+    c.outline(r, 7, 0xFF000000, 4.0)
+    c.outline(r, 7, 0xFF000000 | palette(o.theme).light, 2.0)
+    c.show(o.field_hint, field.x - 6, field.y - 6)
+    let _ = Ui.place(o.field_hint, -1, 0, 0, 0, 0, 0x53)
+    o.field_until = Win32.ticks() + 1250
 }

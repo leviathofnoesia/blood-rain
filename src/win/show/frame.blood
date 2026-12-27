@@ -1,0 +1,56 @@
+namespace blood_rain.win
+
+/// Keep the standard resize frame and system menu. Only the caption lives inside our view.
+fn fit_frame(h: u64) needs { Win32, Ui } {
+    if Ui.attach(h, std.ffi.CFn.raw(Ui.frame()), 1, 0) == 0 { return }
+    let _ = Ui.style(h, -16, Win32.look_of(h, -16) & ~0x00C00000u64)
+    let _ = Ui.place(h, 0, 0, 0, 0, 0, 0x37)
+}
+
+priv fn coordinate(n: u64) -> i32 {
+    let a = (n & 65535).to_i32()
+    if a >= 32768 { a - 65536 } else { a }
+}
+
+@c_fn("blood_rain_frame")
+fn rain_frame(h: u64, msg: u32, w: u64, l: u64, _id: u64, _data: u64) -> i64 {
+    provide { std.Unsafe } { provide { Ui, Tray } {
+        // Windows still paints a strip above a captionless WS_THICKFRAME.
+        // On maximize, keep its work-area calculation so the taskbar stays clear.
+        if msg == 0x83 && Ui.zoomed(h) == 0 { return 0 }
+        if msg == 0x84 {
+            let hit = Ui.next_frame(h, msg, w, l)
+
+            let p = Point { x: coordinate(l), y: coordinate(l >> 16) }
+            let r = Rect { left: 0, top: 0, right: 0, bottom: 0 }
+            if Ui.relative(h, mut p) == 0 || Ui.client(h, mut r) == 0 { return hit }
+            let scale = std.num.max(Ui.dpi(h), 96).to_f32() / 96.0
+            if Ui.zoomed(h) == 0 {
+                let edge = (6.0 * scale).to_i32()
+                let side: i64 = if p.x < edge { 10 } else if p.x >= r.right - edge { 11 } else { 0 }
+                if p.y < edge { return if side == 0 { 12 } else { side + 3 } }
+                if p.y >= r.bottom - edge { return if side == 0 { 15 } else { side + 6 } }
+                if side != 0 { return side }
+            }
+            if p.y.to_f32() >= 36.0 * scale { return hit }
+            let right = (r.right - p.x).to_f32() / scale
+            return if right <= 44.0 { 20 } else if right <= 88.0 { 9 } else if right <= 132.0 { 8 } else { 2 }
+        }
+        if msg == 0xA1 && (w == 20 || w == 9 || w == 8) {
+            let command: u64 = if w == 20 { 0xF060 } else if w == 8 { 0xF020 } else if Ui.zoomed(h) != 0 { 0xF120 } else { 0xF030 }
+            let _ = Tray.queue(h, 0x112, command, 0)
+            return 0
+        }
+        Ui.next_frame(h, msg, w, l)
+    } }
+}
+
+fn rain_caption<Msg>(mut v: ui.View<Msg>) {
+    v.row("caption", ui.Box { h: .Fixed(36.0), align: .Center }) { mut v =>
+        v.text_box("brand", "    Blood Rain", .Fill, .Hug, v.style(words_style(13.0, true, false)))
+        for symbol in ["\u{2013}", "\u{25A1}", "\u{D7}"] {
+            v.text_box(symbol, symbol, .Fixed(44.0), .Hug, v.style(ui.Style { text_align: .Some(.Center), ..words_style(17.0, false, false) }))
+        }
+    }
+}
+

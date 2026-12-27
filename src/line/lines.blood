@@ -31,6 +31,10 @@ priv const ORDER_HELP: str = "With when looks_like, like must be on the middle o
 /// the brain was looking at, so that an order can take the look of a thing from it.
 pub fn read_tool(name: str, args: str, view: View, seen: Picture) -> Written {
     let .Some(v) = parsed(args) else { return .Bad { why: "Its arguments are not JSON." } }
+    read_value(name, v, view, seen)
+}
+
+pub fn read_value(name: str, v: std.json.Value, view: View, seen: Picture) -> Written {
     if name == "rest" { return .Rest }
     let careful = if v.get_view("careful") is .Some(c) { c.as_bool() ?? true } else { false }
     let .Some((op, at)) = read_op(name, v, view, seen) else { return .Bad { why: if name == "order" { ORDER_HELP } else { "Its arguments do not fit the tool." } } }

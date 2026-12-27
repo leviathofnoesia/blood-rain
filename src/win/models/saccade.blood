@@ -21,7 +21,7 @@ pub shareable extern service Programs {
 pub struct Doing { what: str, part: f64 }
 
 /// A program without a window. Windows ends it when the last handle to `job` is gone, so also when we crash.
-@derive(Copy) priv struct Running { process: u64, job: u64 }
+@derive(Copy) struct Running { process: u64, job: u64 }
 
 /// `name` lies next to us. `words` are its arguments.
 priv fn beside(name: str) -> str needs { std.sys.Process } {
@@ -41,7 +41,7 @@ pub fn start_program(path: str, words: str) -> bool needs { Programs, Win32 } {
     true
 }
 
-priv fn begin_program(path: str, words: str, flags: u32) -> Option<Running> needs { Programs, Win32 } {
+fn begin_program(path: str, words: str, flags: u32) -> Option<Running> needs { Programs, Win32 } {
     let line = std.sys.utf8_to_utf16_nul("\"$path\" $words")
     let looks: [u64; 13] = [0; 13]
     looks[0] = 104

@@ -1,0 +1,31 @@
+namespace blood_rain.app
+
+fn locate(f: blood_rain.win.Sight, what: str, ask: bool) -> Result<str,str> needs { Paper, Senses } {
+    if std.text.trim(what).is_empty() { return .Err("Describe the target.") }
+    let local = blood_rain.win.Model.at(blood_rain.win.SACCADE, "", "d1")
+    local.route = "/systemone"
+    // Only load an existing installation. A script must never trigger a model download.
+    let home = std.sys.Env.var("SACCADE_HOME") ?? "${std.sys.Env.var("LOCALAPPDATA") ?? "."}/saccade"
+    if (try std.sys.Fs.stat("$home/model.safetensors")) is .Ok(_) {
+        let tell: std.sync.Channel<blood_rain.win.Doing> = std.sync.Channel.unbounded()
+        let why = blood_rain.win.start_saccade(local, home, tell, std.sync.Atomic.new(0u64))
+        std.sync.Channel.release(move tell)
+        if !why.is_empty() { return .Err(why) }
+    }
+    let fast = blood_rain.win.Fast.open(local, 2500)
+    defer fast.close()
+    if ask {
+        let (p, problem) = blood_rain.win.state_chance(fast, f.picture, what)
+        if !problem.is_empty() { return .Err(problem.clone()) }
+        if p >= 0.85 && p <= 1.0 { return .Ok("true") }
+        if p >= 0.0 && p <= 0.15 { return .Ok("false") }
+        return .Ok("null")
+    }
+    let (mark, trouble) = blood_rain.win.confident_box(fast, f.picture, what)
+    if !trouble.is_empty() { return .Err(trouble.clone()) }
+    if mark is .Some(k) {
+        let (x,y) = f.view.to_photo(k.at.at.x, k.at.at.y)
+        return .Ok("{\"target\":[$x,$y],\"confidence\":${k.sure},\"model\":${std.json.encode(local.name)}}")
+    }
+    .Ok("null")
+}

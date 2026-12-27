@@ -29,9 +29,9 @@ pub fn Model.at(url: str, key: str, name: str) -> Model {
     Model { url: url.clone(), route: "/chat/completions", patience_ms: 60000, key: key.clone(), name: name.clone(), effort: "", tier: "", header: "", pictures: false, helped: false }
 }
 
-priv struct Address { secure: bool, host: str, port: u16, path: str }
+struct Address { secure: bool, host: str, port: u16, path: str }
 
-priv fn address(url: str, route: str) -> Option<Address> {
+fn address(url: str, route: str) -> Option<Address> {
     let secure = url.starts_with("https://") || url.starts_with("wss://")
     if !secure && !url.starts_with("http://") && !url.starts_with("ws://") { return .None }
     let start = (url.find("://") ?? 0) + 3
@@ -100,7 +100,7 @@ pub fn Wire.socket(l: Wire, m: Model) -> Result<u64, str> needs { Http } {
     let _ = Http.upgrade(r, 114, 0, 0)
     // Silence is normal here, so it must not end the connection.
     let _ = Http.timeouts(r, 10000, 10000, 10000, 0)
-    let headers = std.sys.utf8_to_utf16_nul(if m.key.is_empty() { "" } else { "Authorization: Bearer ${m.key}\r\n" })
+    let headers = std.sys.utf8_to_utf16_nul(if m.url == "wss://generativelanguage.googleapis.com" && m.header.starts_with("x-goog-api-key: ") { "${m.header}\r\n" } else if m.key.is_empty() { "" } else { "Authorization: Bearer ${m.key}\r\n" })
     let none: [u8; 1] = [0]
     if Http.send(r, headers, (headers.len() - 1).to_u32(), none, 0, 0, 0) == 0 || Http.receive(r, 0) == 0 { return .Err("cannot be reached (Windows error ${Http.error()})") }
     let status: u32 = 0

@@ -30,7 +30,11 @@ pub fn Picture.edge_for(p: Picture, dots: u64) -> u64 {
 
 /// `.None` if there is no such thing on the picture. `strict` if it has to be surer than normal, and always at least as sure as `least`.
 pub fn Picture.marked(p: Picture, answers: std.json.Value, strict: bool, least: f64) -> Option<Marked> {
-    let a = answers.get_view("place")?
+    p.marked_for(answers, "place", strict, least)
+}
+
+pub fn Picture.marked_for(p: Picture, answers: std.json.Value, key: str, strict: bool, least: f64) -> Option<Marked> {
+    let a = answers.get_view(key)?
     let b = a.get_view("box")?
     let (l, r) = (b.get_view("left")?.as_f64()?, b.get_view("right")?.as_f64()?)
     let (t, d) = (b.get_view("top")?.as_f64()?, b.get_view("bottom")?.as_f64()?)

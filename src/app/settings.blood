@@ -54,3 +54,31 @@ fn Settings.save(s: Settings) -> bool needs { std.sys.Env, std.sys.Fs, blood_rai
     std.sys.Fs.write_atomic("${home()}/settings.txt", std.bytes.of_str(out)) catch { std.sys.IoError { .. } => { fine = false } }
     fine
 }
+
+fn Settings.bindings(s: Settings) -> Vec<blood_rain.win.Shortcut> needs { std.sys.Env } {
+    let all: Vec<blood_rain.win.Shortcut> = Vec.new()
+    for i in 0..8u64 {
+        let value = if i == 0 { s.get("HOTKEY") } else { s.chosen(blood_rain.win.FIELDS[i]) }
+        if blood_rain.win.command_key(i, value) is .Some(k) { all.push(move k) }
+        else if blood_rain.win.command_key(i, blood_rain.win.DEFAULTS[i]) is .Some(k) { all.push(move k) }
+    }
+    all
+}
+
+fn Settings.theme(s: Settings) -> u64 {
+    let name = s.chosen("THEME")
+    for i in 0..3u64 { if name == blood_rain.win.THEMES[i] { return i } }
+    0
+}
+
+fn Settings.live_options(s: Settings) -> blood_rain.win.LiveOptions {
+    let observer = s.chosen("OBSERVER")
+    let minutes = s.chosen("SHARE_MINUTES")
+    blood_rain.win.LiveOptions {
+        mode: if observer == "gemini-live-1" { 1 } else if observer == "gemini-4-live" { 2 } else { 0 }
+        all: s.chosen("SHARE_ALL") == "1"
+        audio: s.chosen("SHARE_MIC") == "1"
+        duration: if minutes == "2" { 1 } else if minutes == "5" { 2 } else { 0 }
+        key: s.chosen("GEMINI_KEY")
+    }
+}

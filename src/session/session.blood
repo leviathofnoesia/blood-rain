@@ -51,6 +51,7 @@ pub struct Session {
     dirty: bool
     /// When the newest screen came in.
     saw_at: u64
+    clicks: Vec<ClickView>
     before: u64
     unfinished: bool
     card: u64
@@ -65,7 +66,7 @@ pub struct Session {
 pub fn Session.new() -> Session {
     Session {
         on: false, hands: .Free, since: 0, moves: 0, screen: .None, want: .None, request: 0, thought: Thought.none(), early: false, pressed: false, renewed: false,
-        rest: true, thinks: 0, misses: 0, act: 0, act_order: 0, acted_at: 0, settling: false, knew: Vec.new(), dirty: false, saw_at: 0, before: 0, unfinished: false, card: 0,
+        rest: true, thinks: 0, misses: 0, act: 0, act_order: 0, acted_at: 0, settling: false, knew: Vec.new(), dirty: false, saw_at: 0, clicks: Vec.new(), before: 0, unfinished: false, card: 0,
         areas: Vec.new(), orders: Vec.new(), made: 0, doubt: 0,
     }
 }
@@ -139,6 +140,7 @@ pub fn Session.handle(mut c: Session, now: u64, move e: Event, mut out: Vec<Effe
         .Found { order, window, at, seen } => c.found(now, order, window, at, seen, mut out)
         .Unsure { order } => c.doubt(order, mut out)
         .Judged { order, yes, sure } => c.judged(now, order, yes, sure, mut out)
+        .Review { .. } => ()
         .Tick => ()
     }
     c.advance(now, mut out)
@@ -187,9 +189,10 @@ priv fn Session.did(mut c: Session, now: u64, ok: bool, mut out: Vec<Effect>) {
     let order = c.act_order
     c.act_order = 0
     if order != 0 { c.dirty = true; c.order_did(order, ok, mut out); return }
+    if !ok { c.clicks.clear() }
     c.settling = ok
     c.look(now, mut out)
-    if !ok { c.miss(.Missed, mut out) }
+    if !ok { c.miss(now, .Missed, mut out) }
 }
 
 /// Runs whatever the current state allows next. Safe to call after any event.
@@ -203,7 +206,7 @@ priv fn Session.advance(mut c: Session, now: u64, mut out: Vec<Effect>) {
         let around = c.around(c.thought.queue[0])
         if around.is_none() && !(c.thought.queue[0].at is .Named { name } && name.is_empty()) && !(c.thought.queue[0].at is .Point { .. }) {
             if c.screen.is_none() || c.settling { return }
-            c.miss(.Mismatch, mut out)
+            c.miss(now, .Mismatch, mut out)
             c.think(now, mut out)
             return
         }
@@ -213,7 +216,7 @@ priv fn Session.advance(mut c: Session, now: u64, mut out: Vec<Effect>) {
     if c.settling { c.run_timers(now, mut out); c.think(now, mut out); return }
     if c.thought.queue.is_empty() {
         if !c.thought.open && c.want.is_none() && !c.rest {
-            if c.thought.garbled { c.miss(.Mismatch, mut out); c.think(now, mut out); return }
+            if c.thought.garbled { c.miss(now, .Mismatch, mut out); c.think(now, mut out); return }
             // A plan that ran something needs a look at the result, unless the thinker was sure.
             // After a press on a part, taking the part away is not yet what the person wanted.
             let unanswered = c.pressed && !c.thought.ran && !c.thought.told
@@ -231,7 +234,13 @@ priv fn Session.advance(mut c: Session, now: u64, mut out: Vec<Effect>) {
     if c.dirty { c.look(now, mut out); return }
     let .Some(place) = c.landing() else {
         // Right after an action the target may still be loading. Otherwise the plan is wrong.
-        if now >= c.since + SETTLE_MS || !c.thought.ran { c.miss(.Mismatch, mut out); c.think(now, mut out) }
+        if now >= c.since + SETTLE_MS || !c.thought.ran { c.miss(now, .Mismatch, mut out); c.think(now, mut out) }
+        return
+    }
+    if c.repeated_click(place) {
+        out.push(.Note { text: "Skipped a click that would repeat the same sequence on unchanged screens. Check the result and try a different control or shortcut if needed." })
+        c.miss(now, .NoChange, mut out)
+        if !c.rest { c.look(now, mut out) }
         return
     }
     let risk = c.risk()
@@ -282,6 +291,10 @@ priv fn Session.has_new_choices(c: Session) -> bool {
 
 /// The one place where input starts.
 fn Session.start(mut c: Session, now: u64, move line: Line, place: Place, from: Spot, to: Spot, order: u64, mut out: Vec<Effect>) {
+    if order == 0 && line.op is .Click && c.screen is .Some(s) {
+        if c.clicks.len() == CLICK_HISTORY { let _ = c.clicks.remove(0) catch { std.NotFound => return } }
+        c.clicks.push(ClickView { place, at: from, grid: s.grid.clone(), request: c.request })
+    } else { c.clicks.clear() }
     c.act += 1
     c.act_order = order
     c.hands = .Acting

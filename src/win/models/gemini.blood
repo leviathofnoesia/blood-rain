@@ -1,0 +1,96 @@
+/// Gemini Live observes only. Never route tool calls, audio, or input transcripts into the session.
+namespace blood_rain.win
+
+fn gemini(o: LiveOptions, until: u64, inbox: std.sync.Channel<Sharing>, out: std.sync.Channel<Notice>, active: std.sync.Atomic<u64>, ready: std.sync.Atomic<u64>) needs { Http, Win32, Com, Mic, std.tasks.Tasks, std.Unsafe } {
+    if o.key.is_empty() || !valid_id(o.key) { return }
+    let m = Model.at("wss://generativelanguage.googleapis.com", "", o.name())
+    m.route = "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+    m.header = "x-goog-api-key: ${o.key}"
+    let .Some(wire) = Wire.open(m) else { return }
+    defer wire.close()
+    let .Ok(socket) = wire.socket(m) else { return }
+    let news: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    scope {
+        let reading = fork { read_along(socket, news) }
+        observe_live(o, socket, news, until, inbox, out, active, ready)
+        let _ = Http.shut(socket)
+        std.tasks.Task.join_ok(move reading)
+    }
+    std.sync.Channel.release(move news)
+}
+
+priv fn allowed(active: std.sync.Atomic<u64>, until: u64) -> bool needs { Win32 } {
+    active.load(.Acquire) == until && Win32.ticks() < until
+}
+
+priv fn media(kind: str, mime: str, bytes: Vec<u8>) -> str {
+    let body = "{\"realtimeInput\":{\"$kind\":{\"mimeType\":\"$mime\",\"data\":\""
+    std.enc.push_base64(mut body, bytes, bytes.len(), .Standard)
+    body.push("\"}}}")
+    body
+}
+
+priv fn observe_live(o: LiveOptions, socket: u64, news: std.sync.Channel<str>, until: u64, inbox: std.sync.Channel<Sharing>, out: std.sync.Channel<Notice>, active: std.sync.Atomic<u64>, ready: std.sync.Atomic<u64>) needs { Http, Win32, Com, Mic, std.tasks.Tasks, std.Unsafe } {
+    let setup = "{\"setup\":{\"model\":\"models/${o.name()}\",\"generationConfig\":{\"responseModalities\":[\"AUDIO\"]},\"contextWindowCompression\":{\"slidingWindow\":{}},\"outputAudioTranscription\":{},\"systemInstruction\":{\"parts\":[{\"text\":${std.json.encode(OBSERVE)}}]}}}"
+    if !allowed(active, until) || !post(socket, setup) { return }
+    let limit = Win32.ticks() + 12000
+    loop {
+        if !allowed(active, until) || Win32.ticks() >= limit || news.is_closed() { return }
+        if news.try_recv() is .Ok(raw) {
+            let v = std.json.Value.parse(raw) catch { std.json.Bad { .. } => return }
+            if v.get_view("setupComplete").is_none() { return }
+            break
+        }
+        Win32.sleep(10)
+    }
+    let _ = Com.init(0, 0)
+    defer Com.uninit()
+    let tap: Option<Tap> = if o.audio { Tap.open() } else { .None }
+    if o.audio && tap.is_none() { return }
+    defer { if tap is .Some(t) { t.close() } }
+    ready.store(until, .Release)
+    let (prompt, sent) = (0u64, 0u64)
+    let note = ""
+    while allowed(active, until) && !news.is_closed() {
+        while news.try_recv() is .Ok(raw) {
+            let v = std.json.Value.parse(raw) catch { std.json.Bad { .. } => return }
+            if v.get_view("error").is_some() { return }
+            let .Some(content) = v.get_view("serverContent") else { continue }
+            if content.get_view("interrupted").is_some() { note = ""; continue }
+            if content.get_view("outputTranscription") is .Some(t) {
+                if note.len() < 512 { note.push(text_of(t, "text")) }
+            }
+            if content.get_view("turnComplete").is_some() {
+                if !note.is_empty() && note.len() <= 512 && sent != 0 { let _ = out.send(.Scene { until, at: sent, note: note.clone() }) }
+                note = ""
+            }
+        }
+        if tap is .Some(t) {
+            let .Some(sound) = t.take() else { return }
+            if !sound.is_empty() {
+                let pcm = std.bytes.Bytes.new()
+                for sample in sound { number(mut pcm, bits(sample.to_i32()) & 65535, 2) }
+                let chunk = media("audio", "audio/pcm;rate=16000", std.bytes.Bytes.into_vec(move pcm))
+                if !allowed(active, until) || !post(socket, chunk) { return }
+            }
+        }
+        if inbox.try_recv() is .Ok(message) {
+            let .Frame { until: id, at, picture } = message else {
+                let _ = inbox.send(move message)
+                return
+            }
+            if id != until { continue }
+            let frame = media("video", "image/jpeg", photo(picture, 1280).0)
+            if !allowed(active, until) || !post(socket, frame) { return }
+            sent = at
+            // A text turn sent with the first frame can arrive before the video is visible.
+            if prompt == 0 { prompt = at + 2500 }
+            if at >= prompt {
+                if !allowed(active, until) || !post(socket, "{\"realtimeInput\":{\"text\":\"Describe the latest video frame briefly, including the main color and visible activity. If unclear, say unknown.\"}}") { return }
+                prompt = at + 8000
+            }
+            ready.store(until, .Release)
+        }
+        Win32.sleep(40)
+    }
+}

@@ -58,7 +58,7 @@ priv fn try_guest(m: Model) -> str needs { std.sys.Env, std.sys.Process, Ui } {
             match t {
                 .Text { piece } => text.push(piece)
                 .Gone => return GONE
-                .Done { trouble } => {
+                .Done { trouble, .. } => {
                     for line in text.split("\n") { reply.add_line(line) }
                     return if !trouble.is_empty() { it_says(trouble) } else if reply.names.contains("rest") { "" } else { "The model of Claude Code did not use a tool when it was asked to." }
                 }

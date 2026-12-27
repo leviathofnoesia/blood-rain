@@ -14,9 +14,9 @@ pub shareable extern service Paint {
 pub struct Canvas { sheet: blood_rain.Picture }
 
 /// The memory that Windows can take a window's look from.
-priv struct Slab { dc: u64, bitmap: u64, old: u64, bits: u64 }
+struct Slab { dc: u64, bitmap: u64, old: u64, bits: u64 }
 
-priv fn Slab.new(w: i32, h: i32) -> Slab needs { Gdi, Paint } {
+fn Slab.new(w: i32, h: i32) -> Slab needs { Gdi, Paint } {
     let dc = Gdi.memory_dc(0)
     let info = BitmapHeader { size: 40, w, h: -h, planes: 1, bits: 32, packing: 0, bytes: 0, dx: 0, dy: 0, used: 0, needed: 0, colours: 0 }
     let bits: u64 = 0
@@ -24,7 +24,7 @@ priv fn Slab.new(w: i32, h: i32) -> Slab needs { Gdi, Paint } {
     Slab { dc, bitmap, old: Gdi.select(dc, bitmap), bits }
 }
 
-priv fn Slab.drop(s: Slab) needs { Gdi } {
+fn Slab.drop(s: Slab) needs { Gdi } {
     let _ = Gdi.select(s.dc, s.old)
     let _ = Gdi.delete(s.bitmap)
     let _ = Gdi.delete_dc(s.dc)

@@ -1,0 +1,164 @@
+namespace blood_rain.app
+
+/// Both the automation host and the tray use the foreground crop and native reader.
+fn snapshot(window: u64, room: blood_rain.win.Room) -> Option<blood_rain.win.Sight> needs { Paper, Senses } {
+    if room.slot != 0 { return room.observe(window) }
+    if window == 0 || blood_rain.win.Win32.foreground() != window { return .None }
+    let e = blood_rain.win.Eyes.new()
+    let searches: std.sync.Channel<blood_rain.win.Search> = std.sync.Channel.unbounded()
+    let points: std.sync.Channel<blood_rain.win.Pointed> = std.sync.Channel.unbounded()
+    let result: Option<blood_rain.win.Sight> = .None
+    scope {
+        let asks = e.asks
+        let shots = e.shots
+        let seen = e.seen
+        let finds = e.finds
+        let home = e.home
+        let watching = fork { blood_rain.win.watch(asks, shots, searches, points, finds, home) }
+        let reading = fork { blood_rain.win.read(shots, seen, home) }
+        e.look(1, true)
+        let until = blood_rain.win.Win32.ticks() + 4000
+        while blood_rain.win.Win32.ticks() < until {
+            if e.next() is .Some(s) {
+                if s.screen.window == window && blood_rain.win.Win32.foreground() == window { result = .Some(move s) }
+                break
+            }
+            blood_rain.win.Win32.sleep(8)
+        }
+        e.shut()
+        std.tasks.Task.join_ok(move watching)
+        let _ = std.tasks.Task.join_ok(move reading)
+    }
+    e.release()
+    std.sync.Channel.release(move searches)
+    std.sync.Channel.release(move points)
+    result
+}
+
+fn control_json(v: blood_rain.View, c: blood_rain.Control) -> str {
+    let (x,y) = v.to_photo(c.x + c.w / 2, c.y + c.h / 2)
+    "{\"name\":${std.json.encode(c.name)},\"kind\":${std.json.encode(c.kind)},\"x\":$x,\"y\":$y}"
+}
+
+fn describe(s: blood_rain.win.Sight) -> str {
+    let v = s.view
+    let out = "{\"width\":${v.photo_w},\"height\":${v.photo_h},\"controls\":["
+    let comma = ""
+    for c in s.screen.controls {
+        if c.kind == blood_rain.BEHIND || c.name.is_empty() || c.name.len() > 1024 { continue }
+        out.push(comma)
+        out.push(control_json(v, c))
+        comma = ","
+        if out.len() > 64000 { break }
+    }
+    out.push("]}")
+    out
+}
+
+priv fn integer(a: std.json.Value, name: str) -> i64 {
+    if a.get_view(name) is .Some(n) { n.as_i64() ?? -1 } else { -1 }
+}
+
+/// Detect takeover between calls too, while the script is computing or waiting.
+fn input_time() -> u64 needs { blood_rain.win.Win32 } {
+    let input: [u32; 2] = [8, 0]
+    if blood_rain.win.Win32.last_input(mut input) == 0 { return 0 }
+    input[1].to_u64() + 1
+}
+
+fn ScriptState.taken(s: ScriptState) -> bool needs { blood_rain.win.Win32, blood_rain.win.Programs } {
+    if s.room.slot != 0 { return !s.room.ready() }
+    s.last_input == 0 || s.last_input != input_time()
+}
+
+fn ScriptState.invoke(mut s: ScriptState, op: str, raw: str) -> Result<str,str> needs { Paper, Senses } {
+    if raw.len() > 131072 { return .Err("Arguments too large.") }
+    let a = std.json.Value.parse(raw) catch { std.json.Bad { .. } => return .Err("Invalid desktop arguments.") }
+    if op == "run" { return s.run_steps(a) }
+    if raw.len() > 16384 { return .Err("Arguments too large.") }
+    s.step(op, a)
+}
+
+fn ScriptState.step(mut s: ScriptState, op: str, a: std.json.Value) -> Result<str,str> needs { Paper, Senses } {
+    if op == "waitFor" && !valid_step(op, a) { return .Err("Use a control name and 1 to 20 attempts.") }
+    if !s.enabled { return .Err("Desktop disabled. Use --mcp-desktop or --eval-desktop to opt in.") }
+    s.calls += 1
+    if s.stopped || s.calls > 512 || blood_rain.win.Win32.ticks() >= s.deadline { return .Err("Script budget exhausted.") }
+    if s.window == 0 || s.window != s.room.window() { return .Err("Foreground window changed.") }
+    if s.taken() { return .Err("Input changed. Handing control back.") }
+    if op == "waitFor" { return s.wait_for(a) }
+    if op == "wait" {
+        let ms = integer(a, "ms")
+        if ms < 0 || ms > 5000 { return .Err("Wait must be 0 to 5000 ms.") }
+        blood_rain.win.Win32.sleep(ms.to_u32())
+        s.frame = .None
+        return .Ok("true")
+    }
+    if op == "look" || op == "pixel" || op == "box" || op == "ask" {
+        if op == "look" || s.frame.is_none() { s.frame = snapshot(s.window, s.room) }
+        let .Some(f) = s.frame else { return .Err("No foreground picture.") }
+        if op == "look" { return .Ok(describe(f)) }
+        if op == "box" || op == "ask" {
+            if s.decisions >= 8 { return .Err("Decision limit reached.") }
+            let .Some(q) = a.get_view("instructions") else { return .Err("Missing instructions.") }
+            s.decisions += 1
+            return locate(f, q.as_str() ?? "", op == "ask")
+        }
+        let (x,y) = (integer(a,"x"),integer(a,"y"))
+        if x < 0 || y < 0 || x >= f.view.photo_w.to_i64() || y >= f.view.photo_h.to_i64() { return .Err("Pixel outside window.") }
+        let p = f.picture
+        let i = y.to_u64() * p.h / f.view.photo_h * p.w + x.to_u64() * p.w / f.view.photo_w
+        return .Ok("${p.pixels[i] & 0xFFFFFF}")
+    }
+    if !(op == "click" || op == "key" || op == "type" || op == "drag" || op == "scroll") { return .Err("Unsupported action.") }
+    if s.actions >= 32 { return .Err("Action limit reached.") }
+    if op == "click" && a.get_view("button") is .Some(button) {
+        let name = button.as_str() ?? ""
+        if name != "left" && name != "right" && name != "double" { return .Err("Unknown mouse button.") }
+    }
+    let .Some(f) = snapshot(s.window, s.room) else { return .Err("Window unavailable.") }
+    let .Do { op: action, at, .. } = blood_rain.read_value(op, a, f.view, f.picture) else { return .Err("Invalid action arguments.") }
+    if s.frame is .Some(old) {
+        if !stable(old.picture, f.picture, at) { return .Err("Target changed. Look again.") }
+        if action is .Drag { to } && !stable(old.picture, f.picture, to) { return .Err("Destination changed.") }
+    }
+    s.frame = .None
+    let line = blood_rain.Line { n: s.actions + 1, op: move action, at: move at, careful: false }
+    if s.taken() || blood_rain.win.Win32.ticks() >= s.deadline { return .Err("Input changed or script timed out.") }
+    let outcome = if s.room.slot == 0 { execute(move f, move line) } else { s.room.act(f, line) }
+    if outcome is .Ok(_) { s.actions += 1; s.last_input = input_time() }
+    outcome
+}
+
+priv fn stable(a: blood_rain.Picture, b: blood_rain.Picture, target: blood_rain.Target) -> bool {
+    if a.w != b.w || a.h != b.h || a.x != b.x || a.y != b.y { return false }
+    let .Point { x,y } = target else { return true }
+    let (px,py) = ((x-a.x).to_u64(),(y-a.y).to_u64())
+    if px >= a.w || py >= a.h { return false }
+    for row in std.num.max(py,16)-16..std.num.min(py+17,a.h) {
+        for col in std.num.max(px,16)-16..std.num.min(px+17,a.w) {
+            let i = row*a.w + col
+            if a.pixels[i] != b.pixels[i] { return false }
+        }
+    }
+    true
+}
+
+priv fn execute(move f: blood_rain.win.Sight, move line: blood_rain.Line) -> Result<str,str> needs { Paper, Senses } {
+    if blood_rain.win.Win32.foreground() != f.screen.window { return .Err("Window changed.") }
+    let .Some(shell) = blood_rain.win.Shell.new() else { return .Err("Could not install takeover hooks.") }
+    defer shell.close()
+    let out: Vec<blood_rain.Effect> = []
+    shell.tell(.On, mut out)
+    shell.tell(.Words { early: false, same: false, typed: true }, mut out)
+    f.screen.moves = shell.session.moves
+    shell.tell(.Saw { screen: move f.screen }, mut out)
+    let request = shell.session.request
+    shell.tell(.Planned { request, line: move line }, mut out)
+    if shell.session.hands == .Asking { return .Err("Confirmation required. Use the interactive app.") }
+    if shell.act == 0 { return .Err("Target unavailable or action refused.") }
+    let until = blood_rain.win.Win32.ticks() + 5000
+    while shell.act != 0 && blood_rain.win.Win32.ticks() < until { shell.turn(8, mut out) }
+    if shell.act != 0 || !shell.session.settling { return .Err("Input interrupted or failed. Verify before retrying.") }
+    .Ok("true")
+}

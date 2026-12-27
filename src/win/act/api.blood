@@ -15,6 +15,27 @@ pub struct Point { x: i32, y: i32 }
 pub struct Rect { left: i32, top: i32, right: i32, bottom: i32 }
 
 pub shareable extern service Win32 {
+    fn desktop(@ptr name: [u16], device: u64, mode: u64, flags: u32, access: u32, sa: u64) -> u64 = "CreateDesktopW";
+    fn open_desk(@ptr name: [u16], flags: u32, inherit: i32, access: u32) -> u64 = "OpenDesktopW";
+    fn close_desk(h: u64) -> i32 = "CloseDesktop";
+    fn join_desk(h: u64) -> i32 = "SetThreadDesktop";
+    fn thread_desk(id: u32) -> u64 = "GetThreadDesktop";
+    fn error_code() -> u32 = "GetLastError";
+    fn event(sa: u64, manual: i32, initial: i32, @ptr name: [u16]) -> u64 = "CreateEventW";
+    fn open_event(access: u32, inherit: i32, @ptr name: [u16]) -> u64 = "OpenEventW";
+    fn signal(h: u64) -> i32 = "SetEvent";
+    fn reset_signal(h: u64) -> i32 = "ResetEvent";
+    fn resume_thread(h: u64) -> u32 = "ResumeThread";
+    fn abort_start(h: u64, code: u32) -> i32 = "TerminateProcess";
+    fn copy_name(to: u64, @ptr from: [u16], size: u64) = "RtlMoveMemory";
+    fn rect_of(h: u64, mut r: Rect) -> i32 = "GetWindowRect";
+    fn print_view(h: u64, dc: u64, flags: u32) -> i32 = "PrintWindow";
+    fn label_of(h: u64, msg: u32, w: u64, @ptr mut text: [u16], flags: u32, ms: u32, mut value: u64) -> u64 = "SendMessageTimeoutW";
+    fn bounded(h: u64, msg: u32, w: u64, l: u64, flags: u32, ms: u32, mut value: u64) -> u64 = "SendMessageTimeoutW";
+    fn valid(h: u64) -> i32 = "IsWindow";
+    fn dc_of(h: u64) -> u64 = "GetDC";
+    fn drop_dc(h: u64, dc: u64) -> i32 = "ReleaseDC";
+    fn blit(dc: u64, x: i32, y: i32, w: i32, h: i32, source: u64, sx: i32, sy: i32, op: u32) -> i32 = "BitBlt";
     @c_symbol("blood_rain_hook_mouse") fn mouse_hook() -> std.ffi.CFn<u64>;
     @c_symbol("blood_rain_hook_keys") fn keys_hook() -> std.ffi.CFn<u64>;
     @c_symbol("blood_rain_hand") fn hand_thread() -> std.ffi.CFn<u64>;
@@ -37,11 +58,15 @@ pub shareable extern service Win32 {
     fn metric(i: i32) -> i32 = "GetSystemMetrics";
     fn cursor(mut p: Point) -> i32 = "GetCursorPos";
     fn put_cursor(x: i32, y: i32) -> i32 = "SetCursorPos";
+    fn queued_state(code: i32) -> i16 = "GetKeyState";
+    fn last_input(@ptr mut input: [u32]) -> i32 = "GetLastInputInfo";
     fn key_state(code: i32) -> i16 = "GetAsyncKeyState";
     /// The point is passed packed: x in the low half, y in the high half.
     fn window_at(p: u64) -> u64 = "WindowFromPoint";
     fn ancestor(hwnd: u64, kind: u32) -> u64 = "GetAncestor";
     fn foreground() -> u64 = "GetForegroundWindow";
+    fn minimize(hwnd: u64, how: i32) -> i32 = "ShowWindowAsync";
+    fn iconic(hwnd: u64) -> i32 = "IsIconic";
     fn switch_to(hwnd: u64, alt_tab: i32) = "SwitchToThisWindow";
     fn look_of(hwnd: u64, what: i32) -> u64 = "GetWindowLongPtrW";
     fn process_of(hwnd: u64, mut pid: u32) -> u32 = "GetWindowThreadProcessId";
@@ -140,10 +165,4 @@ pub fn can_reach(hwnd: u64) -> bool needs { Win32 } {
     if ok { let _ = Win32.close(token) }
     let _ = Win32.close(process)
     ok
-}
-
-/// Opens Windows voice typing, which writes what it hears into the box that has the keyboard.
-pub fn Win32.start_dictation() needs { Win32 } {
-    let keys = [Input.key(91, false), Input.key(72, false), Input.key(72, true), Input.key(91, true)]
-    let _ = Win32.send_input(4, keys, 40)
 }

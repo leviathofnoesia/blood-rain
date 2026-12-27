@@ -1,0 +1,19 @@
+/// Three linked pulses for the bones of the middle ear. This is a logo, never a mic meter.
+namespace blood_rain.win
+
+fn ossicle(mut v: ui.View<OptionMsg>, b: Beat) {
+    let p = palette(b.theme)
+    v.row("ossicle", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        v.stack("mark", ui.Box { w: .Fixed(54.0), h: .Fixed(44.0) }) { mut v =>
+            let heights = [8.0f32, 18.0, 11.0, 24.0, 34.0, 20.0, 11.0, 18.0, 8.0]
+            for i in 0..9u64 {
+                let height = heights[i]
+                sheet(mut v, "pulse$i", i.to_f32() * 6.0, (44.0 - height) * 0.5, 5.0, height, if i == 1 || i == 4 || i == 7 { p.light } else { p.primary }, 2.5)
+            }
+        }
+        v.col("spec", ui.Box { gap: 3.0 }) { mut v =>
+            v.text("model", "Parakeet Unified  /  English", v.style(words_style(14.0, true, false)))
+            v.text("scope", "Ossicle transcribes on this PC.", v.style(words_style(14.0, false, true)))
+        }
+    }
+}
