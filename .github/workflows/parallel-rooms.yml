@@ -32,9 +32,12 @@ jobs:
           GUEST: ${{ matrix.guest }}
         shell: python
         run: |
-          import concurrent.futures, json, os, subprocess
-          def exercise(slot):
+          import concurrent.futures, json, os, subprocess, tempfile
+          from pathlib import Path
+          def exercise(slot, guest=False):
               mode = ['--mcp-room', str(slot)] if slot else ['--mcp-desktop']
+              if guest:
+                  mode = ['--mcp-guest', str(slot), '--notes']
               with subprocess.Popen(['build/blood-rain.exe', *mode], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as p:
                   def rpc(i, method, **params):
                       msg = dict(jsonrpc='2.0', method=method, params=params)
@@ -51,13 +54,26 @@ jobs:
                   status = json.loads(tool(2,'targets')['content'][0]['text'])
                   assert status['slot'] == slot and status['ready']
                   if slot:
+                      lean = tool(9, 'look', image=False)
+                      assert len(lean['content']) == 1
+                      assert json.loads(tool(10,'look',image=False,changesOnly=True)['content'][0]['text'])['controlsUnchanged']
                       before = tool(3,'look')['content'][1]['data']
                       text = 'Windows guest '+os.environ['GUEST']+' / room '+str(slot)
                       result = tool(4,'run',steps=[dict(action='type',target='Edit 1',text=text,replace=True)])
                       assert json.loads(result['content'][0]['text'])['actions'] == 1
                       assert before != tool(5,'look')['content'][1]['data']
                       assert tool(6,'run',steps=[dict(action='key',chord='left')])['isError']
+                  if guest:
+                      frame = Path(os.environ['BLOOD_RAIN_GUEST_DIR']) / f'rain-{slot}.frame'
+                      state = frame.with_suffix('.state')
+                      assert frame.stat().st_size > 24 and state.read_text() == 'live'
+                      state.write_text('pause')
+                      assert tool(11,'look')['isError']
+                      state.write_text('live')
+                      assert not tool(12,'look').get('isError')
                   tool(7,'handoff')
+                  if guest:
+                      assert not frame.exists() and not state.exists()
                   assert tool(8,'look')['isError']
                   p.stdin.close()
                   assert p.wait(timeout=15) == 0
@@ -65,3 +81,6 @@ jobs:
           with concurrent.futures.ThreadPoolExecutor(4) as workers:
               list(workers.map(exercise,[1,2,3,4]))
           exercise(0)
+          with tempfile.TemporaryDirectory() as directory:
+              os.environ['BLOOD_RAIN_GUEST_DIR'] = directory
+              exercise(int(os.environ['GUEST']), guest=True)

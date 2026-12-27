@@ -1,6 +1,6 @@
 namespace blood_rain.win
 
-struct Feed { slot: u64, paused: bool = false, image: Option<blood_rain.Picture> = .None }
+struct Feed { guest: bool = false, slot: u64, paused: bool = false, image: Option<blood_rain.Picture> = .None }
 
 /// A viewer never switches the input desktop. Only this windowless worker attaches.
 priv fn preview(slot: u64) -> Feed needs { Win32, Gdi, Programs, Paint, Frames } {
@@ -21,11 +21,13 @@ priv fn preview(slot: u64) -> Feed needs { Win32, Gdi, Programs, Paint, Frames }
     f
 }
 
-fn monitor_rooms(request: std.sync.Channel<u64>, result: std.sync.Channel<Feed>) needs { Win32, Gdi, Programs, Paint, Frames } {
+fn monitor_rooms(folder: str, request: std.sync.Channel<u64>, result: std.sync.Channel<Feed>) needs { std.sys.Fs, std.sys.Clock, Win32, Gdi, Programs, Paint, Frames } {
     loop {
         let slot = request.recv() catch { std.sync.ChannelClosed { .. } => break }
         if slot == 0 { break }
-        let _ = result.send(preview(slot))
+        let f = preview(slot)
+        if f.image.is_none() && guest_preview(folder,slot) is .Some(g) { let _ = result.send(move g) }
+        else { let _ = result.send(move f) }
     }
 }
 

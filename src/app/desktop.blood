@@ -66,7 +66,8 @@ fn input_time() -> u64 needs { blood_rain.win.Win32 } {
     input[1].to_u64() + 1
 }
 
-fn ScriptState.taken(s: ScriptState) -> bool needs { blood_rain.win.Win32, blood_rain.win.Programs } {
+fn ScriptState.taken(s: ScriptState) -> bool needs { blood_rain.win.Win32, blood_rain.win.Programs, std.sys.Env, std.sys.Fs } {
+    if s.room.guest != 0 && !blood_rain.win.guest_ready(blood_rain.win.guest_folder(),s.room.guest) { return true }
     if s.room.slot != 0 { return !s.room.ready() }
     s.last_input == 0 || s.last_input != input_time()
 }

@@ -15,7 +15,7 @@ priv fn Board.cell(b: Board, i: u64) -> Rect {
     tile(22+(i%2).to_i32()*(w+14),78+(i/2).to_i32()*(h+14),w,h)
 }
 
-priv fn Board.press(mut b: Board, x: i32, y: i32) needs { Win32, Programs } {
+priv fn Board.press(mut b: Board, x: i32, y: i32) needs { Win32, Programs, std.sys.Env, std.sys.Fs } {
     let offset = b.w-432
     if y >= 18 && y < 56 && x >= offset && x < offset+410 {
         b.filter = ((x-offset)/82).to_u64()
@@ -25,7 +25,10 @@ priv fn Board.press(mut b: Board, x: i32, y: i32) needs { Win32, Programs } {
         if b.focus != 0 && b.focus != i+1 { continue }
         let r = b.cell(i)
         if x < r.left || x >= r.right || y < r.top || y >= r.bottom { continue }
-        if y < r.top+46 && x >= r.right-98 { pause_room(i+1) }
+        if y < r.top+46 && x >= r.right-98 {
+            if b.feeds[i].guest { let _ = guest_state(guest_folder(),i+1,b.feeds[i].paused) }
+            else { pause_room(i+1) }
+        }
         else { b.focus = if b.focus == 0 { i+1 } else { 0 } }
         return
     }
@@ -59,7 +62,7 @@ priv fn Board.render(mut b: Board) -> Canvas needs { std.sys.Fs } {
         c.outline(r,16,0xFF313441,1.0)
         c.fill(tile(x+17,y+19,9,9),4,color)
         b.letters.write(mut c.sheet,"Agent 0$slot",font(16,true),x+36,y+12,100,FOAM)
-        b.letters.write(mut c.sheet,if !live { "Offline" } else if paused { "Paused" } else { "Live" },font(14,false),x+134,y+14,94,color)
+        b.letters.write(mut c.sheet,if !live { "Offline" } else if paused { "Paused" } else if b.feeds[i].guest { "VM still" } else { "Live" },font(14,false),x+134,y+14,94,color)
         let area = tile(x+9,y+46,w-18,h-55)
         c.fill(area,10,0xFF101219)
         if b.feeds[i].image is .Some(p) {
@@ -95,8 +98,9 @@ priv fn display(c: Canvas, window: u64) needs { Win32, Gdi, Paint } {
     }
 }
 
-pub fn control_room() -> u8 needs { Win32, Ui, Gdi, Paint, Frames, Programs, std.tasks.Tasks, std.Unsafe, std.sys.Env, std.sys.Fs } {
+pub fn control_room() -> u8 needs { Win32, Ui, Gdi, Paint, Frames, Programs, std.tasks.Tasks, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let _ = Win32.dpi_context(-4)
+    let guests = guest_folder()
     let folder = std.sys.Env.arg(1) ?? ""
     let fonts = std.sys.Env.var("SystemRoot") ?? "C:/Windows"
     let b = Board { feeds:[Feed {slot:i+1} for i in 0..4u64], letters:blood_rain.letters.Letters.new("$fonts/Fonts") }
@@ -110,7 +114,7 @@ pub fn control_room() -> u8 needs { Win32, Ui, Gdi, Paint, Frames, Programs, std
     let pending = 0u64
     let fresh = true
     scope {
-        let worker = fork { monitor_rooms(request,result) }
+        let worker = fork { monitor_rooms(guests,request,result) }
         while Win32.valid(h) != 0 {
             while Win32.peek(mut msg,0,0,0,1) != 0 {
                 if msg.message == 0x201 && msg.hwnd == h {

@@ -1,0 +1,65 @@
+/// A shared folder carries previews and a pause bit. It never carries commands.
+namespace blood_rain.win
+
+pub fn guest_folder() -> str needs { std.sys.Env } {
+    std.sys.Env.var("BLOOD_RAIN_GUEST_DIR") ?? ""
+}
+
+pub fn guest_ready(folder: str, slot: u64) -> bool needs { std.sys.Fs } {
+    if slot == 0 { return true }
+    if folder.is_empty() { return false }
+    let state = std.sys.Fs.read_text("$folder/rain-$slot.state") catch { std.sys.IoError { .. } => return false, std.Malformed { .. } => return false }
+    state == "live"
+}
+
+pub fn guest_state(folder: str, slot: u64, live: bool) -> bool needs { std.sys.Fs } {
+    if folder.is_empty() || slot == 0 || slot > 4 { return false }
+    let value = if live { "live" } else { "pause" }
+    std.sys.Fs.write_atomic("$folder/rain-$slot.state",std.bytes.of_str(value)) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+pub fn guest_end(folder: str, slot: u64) needs { std.sys.Fs } {
+    if slot == 0 || folder.is_empty() { return }
+    for ext in ["frame","state"] {
+        std.sys.Fs.remove("$folder/rain-$slot.$ext") catch { std.sys.IoError { .. } => {} }
+    }
+}
+
+pub fn guest_send(slot: u64, p: blood_rain.Picture) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let folder = guest_folder()
+    if !guest_ready(folder,slot) { return false }
+    let v = view_of(p,768)
+    let q = p.shrunk(v.photo_w,v.photo_h)
+    let data: Vec<u8> = []
+    for n in [std.sys.Clock.wall().ns.to_u64()/1000000000,q.w,q.h] {
+        for i in 0..8u64 { data.push(((n >> (8*i)) & 255).to_u8()) }
+    }
+    for dot in q.pixels {
+        data.push((dot&255).to_u8())
+        data.push(((dot>>8)&255).to_u8())
+        data.push(((dot>>16)&255).to_u8())
+    }
+    std.sys.Fs.write_atomic("$folder/rain-$slot.frame",data) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+fn guest_preview(folder: str, slot: u64) -> Option<Feed> needs { std.sys.Fs, std.sys.Clock } {
+    if folder.is_empty() { return .None }
+    let path = "$folder/rain-$slot.frame"
+    let size = bytes_of(path)
+    if size < 27 || size > 24+768*768*3 { return .None }
+    let data = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return .None }
+    if data.len() != size { return .None }
+    let stamp = eight(data.slice(0,8))
+    let now = std.sys.Clock.wall().ns.to_u64()/1000000000
+    if stamp > now+5 || now > stamp+120 { return .None }
+    let (w,h) = (eight(data.slice(8,16)),eight(data.slice(16,24)))
+    if w == 0 || h == 0 || w > 768 || h > 768 || size != 24+w*h*3 { return .None }
+    let p = blood_rain.Picture.blank(w,h,0)
+    for i in 0..w*h {
+        let j = 24+i*3
+        p.pixels[i] = data[j].to_u32() | (data[j+1].to_u32()<<8) | (data[j+2].to_u32()<<16)
+    }
+    .Some(Feed { slot, paused:!guest_ready(folder,slot), image:.Some(move p), guest:true })
+}

@@ -29,7 +29,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Proc
             let mode = std.sys.Env.arg(0) ?? ""
             if mode == "--control-room" { return blood_rain.win.control_room() }
             if mode == "--room-notes" { return blood_rain.win.room_notes(std.sys.Env.arg(1) ?? "") }
-            if mode == "--mcp-room" || mode == "--mcp" || mode == "--mcp-desktop" || mode == "--eval" || mode == "--eval-desktop" {
+            if mode == "--mcp-guest" || mode == "--mcp-room" || mode == "--mcp" || mode == "--mcp-desktop" || mode == "--eval" || mode == "--eval-desktop" {
                 let held = std.sync.Shared.new_mutex(ScriptState { enabled: false, window: 0, deadline: 0 })
                 let status = provide { RainHost(held) } { bridge(held, mode) }
                 std.sync.Shared.release_mutex(move held)

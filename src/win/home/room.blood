@@ -2,7 +2,7 @@
 namespace blood_rain.win
 
 @derive(Copy)
-pub struct Room { slot: u64 = 0, desktop: u64 = 0, original: u64 = 0, job: u64 = 0, process: u64 = 0, pid: u32 = 0, pause: u64 = 0, notes: bool = false }
+pub struct Room { guest: u64 = 0, slot: u64 = 0, desktop: u64 = 0, original: u64 = 0, job: u64 = 0, process: u64 = 0, pid: u32 = 0, pause: u64 = 0, notes: bool = false }
 
 fn station(slot: u64) -> Vec<u16> { std.sys.utf8_to_utf16_nul("BloodRainRoom$slot") }
 fn gate(slot: u64) -> Vec<u16> { std.sys.utf8_to_utf16_nul("Local\\BloodRainPause$slot") }
