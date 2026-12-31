@@ -195,4 +195,4 @@ You do not need the environment variables below. They win over the settings. Sta
 
 Reports from other PCs, other models and other apps help most. [CONTRIBUTING.md](CONTRIBUTING.md) says how to build it, test it and send a change, and [AGENTS.md](AGENTS.md) how it works inside. Every change is reviewed and merged by the owner.
 
-Blood Rain is open source under the [MIT license](LICENSE). Saccade is a program of its own that comes with the download; its source is not public. The font of the film is Geist, under the [Open Font License](film/fonts/OFL.txt). It is not made by OpenAI and has no connection to it. Created in [T3 Code](https://t3.codes).
+Saccade is a program of its own that comes with the download; its source is not public. The font of the film is Geist, under the [Open Font License](film/fonts/OFL.txt). It is not made by OpenAI and has no connection to it. Created in [T3 Code](https://t3.codes).

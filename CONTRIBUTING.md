@@ -51,5 +51,3 @@ A few things we hold on to:
 - **No new libraries.** The program needs only Blood and Windows. A pull request with a binary file, or with code that nobody can read, is closed.
 - **Honest numbers.** Never put a sentence from `bench/` into a prompt, and never make a test easier so that it passes.
 - **Simple English** in texts and comments: short sentences and common words.
-
-By sending a change you agree that it is under the [MIT license](LICENSE).

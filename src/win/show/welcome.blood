@@ -98,13 +98,11 @@ fn Welcome.use(mut s: Welcome, url: str, model: str, key: str) {
 
 fn Welcome.wait(mut s: Welcome, what: str) { s.page = .Wait { what: what.clone(), part: -1.0, out: "" }; s.beat.since = s.beat.now }
 
-/// OpenAI has approved this look for its button: white, black words, its mark, and "Continue with ChatGPT". The one for Claude Code has the
-/// same shape but no logo, because Anthropic lets others name it only in plain words.
-priv fn maker(mut v: ui.View<WelcomeMsg>, key: str, label: str, mark: bool, move m: WelcomeMsg) {
+priv fn maker(mut v: ui.View<WelcomeMsg>, key: str, label: str, chatgpt: bool, move m: WelcomeMsg) {
     v.stack(key, ui.Box { h: .Fixed { pt: 44.0 }, style: v.style(ui.Style { radius: 10.0, bg: .Some(ui.Color.from_rgb(0xAAA1A1, 1.0)) }) }, |mut v| {
         let look = ui.Style { bg: .Some(ui.Color.from_rgb(0xFFFFFF, 1.0)), hover_bg: .Some(ui.Color.from_rgb(0xECECEC, 1.0)), pressed_bg: .Some(ui.Color.from_rgb(0xD9D9D9, 1.0)), color: .Some(ui.Color.from_rgb(0, 1.0)), radius: 10.0, pad: ui.Insets.xy(16.0, 12.0), text_align: .Some(.Center), font: ui.Font.aligned(15.0, ui.FACE_MEDIUM, .Center), focus_for: v.scope_id().child("press") }
         v.button_box("press", label, .Fill, .Fixed { pt: 41.0 }, v.style(look), move m)
-        if mark { chatgpt_mark(mut v, "mark", 16.0, 12.0, 20.0) }
+        provider_mark(chatgpt, mut v, "mark", 16.0, 12.0, 20.0)
     })
 }
 
